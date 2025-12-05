@@ -1,0 +1,29 @@
+# Audio Reactive LED Strip Configuration
+# Hardware and signal processing parameters
+
+[device]
+ip = "192.168.0.150"    # IP address of the ESP8266/LED controller
+port = 7777              # UDP port for communication
+
+[led]
+n_pixels = 60           # Number of pixels in the LED strip
+gamma = true            # Enable gamma correction on host (device expects host-side gamma in streaming)
+encoding_grb = false    # Use GRB byte order (true) or RGB (false)
+
+[audio]
+mic_rate = 48000        # Microphone sampling frequency in Hz (48000 for PipeWire/JACK default)
+fps = 60                # Desired refresh rate (frames per second)
+rolling_history = 2     # Number of past audio frames to include in rolling window
+min_volume_threshold = 1e-7  # No visualization if audio volume below this threshold
+
+[dsp]
+n_fft_bins = 24         # Number of frequency bins for mel filterbank
+min_frequency = 200.0   # Minimum frequency (Hz) for visualization
+max_frequency = 12000.0 # Maximum frequency (Hz) for visualization
+default_effect = "spectrum"  # Default effect: "spectrum", "energy", or "scroll"
+
+# Runtime options (GUI, FPS display) are controlled via CLI flags:
+#   --gui           Enable GUI window
+#   --display-fps   Show FPS counter in console
+#   --effect <name> Override default effect
+#   --discover      Use mDNS to auto-discover device (overrides [device].ip)

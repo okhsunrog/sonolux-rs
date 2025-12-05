@@ -1,0 +1,31 @@
+# Rust build artifacts
+target/
+Cargo.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+
+# Config with credentials
+config.toml
+!config.toml.example
+
+# Debug artifacts
+*.pdb
+
+# Profiling
+perf.data
+perf.data.old
+flamegraph.svg
