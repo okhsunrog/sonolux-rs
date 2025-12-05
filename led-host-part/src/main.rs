@@ -2,7 +2,6 @@ mod audio;
 mod config;
 mod dsp;
 mod effects;
-mod gamma;
 mod gui;
 mod scheduler;
 mod transport;
@@ -254,7 +253,7 @@ fn run_processing_loop(
 
         // Apply gamma correction on host side for streaming mode
         if cfg.led.gamma {
-            gamma::apply_gamma_to_slice(&mut rgb);
+            led_shared::gamma::apply_gamma_to_slice(&mut rgb);
         }
 
         if let Err(err) = udp.send_full(frame_id, &rgb, cfg.led.encoding_grb) {

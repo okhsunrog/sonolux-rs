@@ -12,24 +12,27 @@ macro_rules! mk_static {
     }};
 }
 
-use core::cell::RefCell;
-
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 
 // Shared pixel buffer for UDP task -> LED task
 pub const MAX_PIXELS: usize = 512;
-pub static PIXELS: Mutex<CriticalSectionRawMutex, RefCell<[u8; MAX_PIXELS * 3]>> =
-    Mutex::new(RefCell::new([0u8; MAX_PIXELS * 3]));
-pub static PIXEL_META: Mutex<CriticalSectionRawMutex, RefCell<(usize, bool)>> =
-    // (n_pixels, new_frame)
-    Mutex::new(RefCell::new((0, false)));
+pub static PIXELS: Mutex<CriticalSectionRawMutex, [u8; MAX_PIXELS * 3]> =
+    Mutex::new([0u8; MAX_PIXELS * 3]);
+pub static PIXEL_META: Mutex<CriticalSectionRawMutex, PixelMeta> =
+    Mutex::new(PixelMeta { n_pixels: 0, new_frame: false });
+
+#[derive(Clone, Copy)]
+pub struct PixelMeta {
+    pub n_pixels: usize,
+    pub new_frame: bool,
+}
 
 // Device configuration
-pub static DEVICE_CONFIG: Mutex<CriticalSectionRawMutex, RefCell<DeviceConfigState>> =
-    Mutex::new(RefCell::new(DeviceConfigState {
+pub static DEVICE_CONFIG: Mutex<CriticalSectionRawMutex, DeviceConfigState> =
+    Mutex::new(DeviceConfigState {
         brightness: 255, // Full brightness by default
-    }));
+    });
 
 #[derive(Clone, Copy)]
 pub struct DeviceConfigState {
@@ -37,8 +40,8 @@ pub struct DeviceConfigState {
 }
 
 // Current operating mode
-pub static DEVICE_MODE: Mutex<CriticalSectionRawMutex, RefCell<DeviceMode>> =
-    Mutex::new(RefCell::new(DeviceMode::Idle));
+pub static DEVICE_MODE: Mutex<CriticalSectionRawMutex, DeviceMode> =
+    Mutex::new(DeviceMode::Idle);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum DeviceMode {
@@ -49,12 +52,12 @@ pub enum DeviceMode {
 }
 
 // Current effect configuration (only used in Effect mode)
-pub static EFFECT_CONFIG: Mutex<CriticalSectionRawMutex, RefCell<Option<led_shared::Effect>>> =
-    Mutex::new(RefCell::new(None));
+pub static EFFECT_CONFIG: Mutex<CriticalSectionRawMutex, Option<led_shared::Effect>> =
+    Mutex::new(None);
 
 // Solid color (only used in SolidColor mode)
-pub static SOLID_COLOR: Mutex<CriticalSectionRawMutex, RefCell<[u8; 3]>> =
-    Mutex::new(RefCell::new([0, 0, 0]));
+pub static SOLID_COLOR: Mutex<CriticalSectionRawMutex, [u8; 3]> =
+    Mutex::new([0, 0, 0]);
 
 // Public modules used by the binary crate
 pub mod effects;

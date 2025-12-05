@@ -40,10 +40,20 @@ pub struct SetSolidColor {
 }
 
 /// Update device configuration
-#[derive(Debug, Clone, Serialize, Deserialize, Schema)]
+#[derive(Debug, Clone, Serialize, Deserialize, Schema, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DeviceConfig {
     pub brightness: u8,
+}
+
+impl DeviceConfig {
+    pub fn new(brightness: u8) -> Self {
+        Self { brightness }
+    }
+
+    pub fn full_brightness() -> Self {
+        Self { brightness: 255 }
+    }
 }
 
 /// Stop current effect and go to idle

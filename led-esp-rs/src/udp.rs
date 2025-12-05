@@ -68,11 +68,21 @@ pub async fn udp_task(stack: Stack<'static>, spawner: Spawner) {
     let scratch = SCRATCH_BUF.take();
 
     // Spawn the message handlers as separate tasks
-    spawner.spawn(handle_pixels()).ok();
-    spawner.spawn(handle_effects()).ok();
-    spawner.spawn(handle_solid_color()).ok();
-    spawner.spawn(handle_config()).ok();
-    spawner.spawn(handle_stop()).ok();
+    if spawner.spawn(handle_pixels()).is_err() {
+        warn!("Failed to spawn handle_pixels task");
+    }
+    if spawner.spawn(handle_effects()).is_err() {
+        warn!("Failed to spawn handle_effects task");
+    }
+    if spawner.spawn(handle_solid_color()).is_err() {
+        warn!("Failed to spawn handle_solid_color task");
+    }
+    if spawner.spawn(handle_config()).is_err() {
+        warn!("Failed to spawn handle_config task");
+    }
+    if spawner.spawn(handle_stop()).is_err() {
+        warn!("Failed to spawn handle_stop task");
+    }
 
     let mut rxtx = RxTxWorker::new_target(&STACK, socket, (), consumer, remote_endpoint);
 
@@ -105,20 +115,17 @@ async fn handle_pixels() {
             continue;
         }
 
+        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::Streaming;
+
         {
-            let guard = crate::DEVICE_MODE.lock().await;
-            let mut mode = guard.borrow_mut();
-            *mode = crate::DeviceMode::Streaming;
-        }
-        {
-            let guard = crate::PIXELS.lock().await;
-            let mut pix = guard.borrow_mut();
+            let mut pix = crate::PIXELS.lock().await;
             pix[..pixels.pixels.len()].copy_from_slice(&pixels.pixels);
         }
+
         {
-            let guard = crate::PIXEL_META.lock().await;
-            let mut meta = guard.borrow_mut();
-            *meta = (n_pixels, true);
+            let mut meta = crate::PIXEL_META.lock().await;
+            meta.n_pixels = n_pixels;
+            meta.new_frame = true;
         }
     }
 }
@@ -134,16 +141,8 @@ async fn handle_effects() {
         let effect = msg.t.effect;
 
         info!("SetEffect: {:?}", effect);
-        {
-            let guard = crate::EFFECT_CONFIG.lock().await;
-            let mut cfg = guard.borrow_mut();
-            *cfg = Some(effect);
-        }
-        {
-            let guard = crate::DEVICE_MODE.lock().await;
-            let mut mode = guard.borrow_mut();
-            *mode = crate::DeviceMode::Effect;
-        }
+        *crate::EFFECT_CONFIG.lock().await = Some(effect);
+        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::Effect;
     }
 }
 
@@ -158,16 +157,8 @@ async fn handle_solid_color() {
         let color = &msg.t;
 
         info!("SetSolidColor: RGB({}, {}, {})", color.r, color.g, color.b);
-        {
-            let guard = crate::SOLID_COLOR.lock().await;
-            let mut c = guard.borrow_mut();
-            *c = [color.r, color.g, color.b];
-        }
-        {
-            let guard = crate::DEVICE_MODE.lock().await;
-            let mut mode = guard.borrow_mut();
-            *mode = crate::DeviceMode::SolidColor;
-        }
+        *crate::SOLID_COLOR.lock().await = [color.r, color.g, color.b];
+        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::SolidColor;
     }
 }
 
@@ -182,9 +173,7 @@ async fn handle_config() {
         let config = &msg.t;
 
         info!("SetConfig: brightness={}", config.brightness);
-        let guard = crate::DEVICE_CONFIG.lock().await;
-        let mut cfg = guard.borrow_mut();
-        cfg.brightness = config.brightness;
+        crate::DEVICE_CONFIG.lock().await.brightness = config.brightness;
     }
 }
 
@@ -198,8 +187,6 @@ async fn handle_stop() {
         let _msg = hdl.recv().await;
 
         info!("Stop command received");
-        let guard = crate::DEVICE_MODE.lock().await;
-        let mut mode = guard.borrow_mut();
-        *mode = crate::DeviceMode::Idle;
+        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::Idle;
     }
 }

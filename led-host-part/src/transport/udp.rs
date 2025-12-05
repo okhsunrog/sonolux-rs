@@ -1,11 +1,13 @@
 use std::net::IpAddr;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use ergot::interface_manager::profiles::direct_edge::tokio_udp::InterfaceKind;
+use ergot::interface_manager::utils::std::StdQueue;
 use ergot::toolkits::tokio_udp::{EdgeStack, new_controller_stack, new_std_queue, register_edge_interface};
 use tokio::net::UdpSocket;
 use tokio::runtime::Runtime;
+use tokio::sync::oneshot;
 
 use led_shared::{
     DeviceConfig, Effect, SetEffect, SetPixels, SetSolidColor, StopCommand,
@@ -14,13 +16,13 @@ use led_shared::{
 
 pub struct UdpSender {
     stack: EdgeStack,
-    _runtime: Arc<Runtime>,
+    queue: StdQueue,
+    runtime: Arc<Runtime>,
     n_pixels: usize,
 }
 
 impl UdpSender {
     pub fn new(ip: &IpAddr, port: u16, n_pixels: usize) -> Result<Self> {
-        // Create a tokio runtime for ergot
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -31,56 +33,76 @@ impl UdpSender {
         let queue = new_std_queue(4096);
         let stack: EdgeStack = new_controller_stack(&queue, 1024);
 
-        // Create and connect the UDP socket
         let target_addr = format!("{}:{}", ip, port);
         let stack_clone = stack.clone();
         let queue_clone = queue.clone();
 
-        runtime.spawn(async move {
-            let udp_socket = UdpSocket::bind("0.0.0.0:0").await.expect("bind udp socket");
-            udp_socket.connect(&target_addr).await.expect("connect to target");
+        // Use a oneshot channel to wait for initialization
+        let (tx, rx) = oneshot::channel();
 
-            if let Err(e) = register_edge_interface(&stack_clone, udp_socket, &queue_clone, InterfaceKind::Controller).await {
-                tracing::error!(?e, "failed to register ergot interface");
-            }
+        runtime.spawn(async move {
+            let result = Self::setup_interface(&stack_clone, &queue_clone, &target_addr).await;
+            let _ = tx.send(result);
         });
 
-        // Give the async task time to set up
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // Block until interface is set up
+        runtime.block_on(async {
+            match rx.await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(e)) => Err(e),
+                Err(_) => bail!("interface setup task cancelled"),
+            }
+        })?;
 
         Ok(Self {
             stack,
-            _runtime: runtime,
+            queue,
+            runtime,
             n_pixels,
         })
     }
 
+    async fn setup_interface(stack: &EdgeStack, queue: &StdQueue, target_addr: &str) -> Result<()> {
+        let udp_socket = UdpSocket::bind("0.0.0.0:0")
+            .await
+            .context("failed to bind UDP socket")?;
+
+        udp_socket
+            .connect(target_addr)
+            .await
+            .with_context(|| format!("failed to connect to {}", target_addr))?;
+
+        register_edge_interface(stack, udp_socket, queue, InterfaceKind::Controller)
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to register ergot interface: {:?}", e))?;
+
+        Ok(())
+    }
+
     pub fn set_target(&mut self, ip: &IpAddr, port: u16) {
-        // For ergot, we need to re-establish the connection with a new socket
-        // This is a simplified approach - in production you might want to
-        // properly tear down and recreate the interface
         let target_addr = format!("{}:{}", ip, port);
         let stack = self.stack.clone();
-        let queue = new_std_queue(4096);
+        let queue = self.queue.clone();
 
-        self._runtime.spawn(async move {
-            let udp_socket = UdpSocket::bind("0.0.0.0:0").await.expect("bind udp socket");
-            udp_socket.connect(&target_addr).await.expect("connect to target");
-
-            if let Err(e) = register_edge_interface(&stack, udp_socket, &queue, InterfaceKind::Controller).await {
-                tracing::error!(?e, "failed to register ergot interface");
+        self.runtime.spawn(async move {
+            if let Err(e) = Self::setup_interface(&stack, &queue, &target_addr).await {
+                tracing::error!(?e, "failed to set new target");
             }
         });
     }
 
-    /// Send pixel data
     pub fn send_full(&mut self, frame_id: u32, rgb: &[[u8; 3]], encoding_grb: bool) -> Result<()> {
-        assert_eq!(rgb.len(), self.n_pixels);
+        if rgb.len() != self.n_pixels {
+            bail!(
+                "pixel count mismatch: got {}, expected {}",
+                rgb.len(),
+                self.n_pixels
+            );
+        }
 
-        // Capacity check to avoid silent truncation
         let bytes_needed = 3 * rgb.len();
         if bytes_needed > led_shared::MAX_PIXEL_BYTES {
-            anyhow::bail!(
+            bail!(
                 "pixel payload too large: need {} bytes, max {}",
                 bytes_needed,
                 led_shared::MAX_PIXEL_BYTES

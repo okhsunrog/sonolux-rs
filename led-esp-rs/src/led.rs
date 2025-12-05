@@ -52,17 +52,8 @@ pub async fn led_task(
     let mut effect_state = EffectState::new();
 
     loop {
-        let mode = {
-            let guard = DEVICE_MODE.lock().await;
-            let m = guard.borrow();
-            *m
-        };
-
-        let brightness = {
-            let guard = DEVICE_CONFIG.lock().await;
-            let cfg = guard.borrow();
-            cfg.brightness
-        };
+        let mode = *DEVICE_MODE.lock().await;
+        let brightness = DEVICE_CONFIG.lock().await.brightness;
 
         match mode {
             DeviceMode::Idle => {
@@ -72,17 +63,15 @@ pub async fn led_task(
             DeviceMode::Streaming => {
                 let mut n_pixels = 0usize;
                 {
-                    let guard = PIXEL_META.lock().await;
-                    let mut meta = guard.borrow_mut();
-                    if meta.1 {
-                        n_pixels = meta.0;
-                        meta.1 = false;
+                    let mut meta = PIXEL_META.lock().await;
+                    if meta.new_frame {
+                        n_pixels = meta.n_pixels;
+                        meta.new_frame = false;
                     }
                 }
                 if n_pixels > 0 {
                     {
-                        let guard = PIXELS.lock().await;
-                        let pix = guard.borrow();
+                        let pix = PIXELS.lock().await;
                         for i in 0..n_pixels {
                             let src_r = pix[i * 3];
                             let src_g = pix[i * 3 + 1];
@@ -107,11 +96,7 @@ pub async fn led_task(
                 }
             }
             DeviceMode::Effect => {
-                let effect_cfg = {
-                    let guard = EFFECT_CONFIG.lock().await;
-                    let cfg = guard.borrow();
-                    *cfg
-                };
+                let effect_cfg = *EFFECT_CONFIG.lock().await;
                 if let Some(cfg) = effect_cfg {
                     let need_reinit = match current_effect_kind {
                         None => true,
@@ -141,11 +126,7 @@ pub async fn led_task(
                 }
             }
             DeviceMode::SolidColor => {
-                let color = {
-                    let guard = crate::SOLID_COLOR.lock().await;
-                    let c = guard.borrow();
-                    *c
-                };
+                let color = *crate::SOLID_COLOR.lock().await;
                 let mut r = led_shared::gamma::apply_gamma_u8(color[0]);
                 let mut g = led_shared::gamma::apply_gamma_u8(color[1]);
                 let mut b = led_shared::gamma::apply_gamma_u8(color[2]);
