@@ -1,0 +1,16 @@
+[package]
+name = "sonolux-runtime"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sonolux-shared = { workspace = true }
+smart_led_effects = { git = "https://github.com/okhsunrog/smart-led-effects-rs", rev = "92c9657", default-features = false }
+smart-leds-trait = { version = "0.3", default-features = false }
+rand_core = "0.9"
+embassy-time = "0.5"
+
+[features]
+default = ["std"]
+std = ["sonolux-shared/std", "embassy-time/std", "smart_led_effects/std"]
+defmt = ["sonolux-shared/defmt", "embassy-time/defmt"]

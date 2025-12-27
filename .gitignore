@@ -4,7 +4,6 @@ Cargo.lock
 
 # IDE
 .idea/
-.vscode/
 *.swp
 *.swo
 *~
@@ -18,8 +17,9 @@ Thumbs.db
 .env.*
 !.env.example
 
-# Config with credentials
-config.toml
+# Config with credentials (only in root and sonolux-host)
+/config.toml
+sonolux-host/config.toml
 !config.toml.example
 
 # Debug artifacts

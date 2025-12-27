@@ -1,0 +1,30 @@
+[package]
+name = "sonolux-sim"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+sonolux-shared = { workspace = true, features = ["std"] }
+sonolux-runtime = { workspace = true }
+smart-leds-trait = "0.3"
+
+# GUI
+eframe = "0.33"
+
+# Async runtime
+tokio = { version = "1.45", features = ["macros", "rt-multi-thread", "time", "sync", "net"] }
+embassy-time = { version = "0.5", features = ["std", "generic-queue-8"] }
+
+# Networking with ergot
+ergot = { version = "0.12", features = ["tokio-std"] }
+postcard = "1.0"
+heapless = "0.9"
+
+# RNG
+rand = "0.9"
+
+# Utilities
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1.0"
+futures = "0.3.31"

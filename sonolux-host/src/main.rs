@@ -1,0 +1,353 @@
+mod audio;
+mod config;
+mod dsp;
+mod effects;
+mod gui;
+mod scheduler;
+mod transport;
+
+use anyhow::{Context, Result};
+use clap::Parser;
+use std::time::Instant;
+use tracing::{error, info};
+
+use crate::config::{Cli, DerivedConfig, load_config, save_config};
+use crate::dsp::pipeline::{DspParams, DspState};
+use crate::effects::{
+    EnergyState, ScrollState, SpectrumState, visualize_energy, visualize_scroll, visualize_spectrum,
+};
+use crate::transport::udp::UdpSender;
+
+fn main() -> Result<()> {
+    // Init logging (default to info level, override with RUST_LOG)
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .init();
+
+    // Parse CLI and load config
+    let cli = Cli::parse();
+    let (cfg, derived): (config::Config, DerivedConfig) = load_config(&cli)?;
+
+    info!(
+        ip = %cfg.device.ip,
+        port = cfg.device.port,
+        n_pixels = cfg.led.n_pixels,
+        fps = cfg.audio.fps,
+        control_only = cli.control_only,
+        "host starting"
+    );
+
+    // Start audio capture only if not in control-only mode
+    let (_audio_tx, audio_rx, _stream) = if !cli.control_only {
+        let (audio_tx, audio_rx) = crossbeam_channel::bounded::<Vec<f32>>(1);
+        let stream = audio::start_input_stream(&cfg, &derived, audio_tx.clone(), None)?
+            .context("Failed to start audio input - check device permissions and availability")?;
+        info!("Audio streaming enabled");
+        (Some(audio_tx), Some(audio_rx), Some(stream))
+    } else {
+        info!("Control-only mode: audio streaming disabled");
+        (None, None, None)
+    };
+
+    // DSP parameters from config (mutable for GUI control)
+    let dsp_params = DspParams {
+        n_fft_bins: cfg.dsp.n_fft_bins,
+        min_frequency: cfg.dsp.min_frequency,
+        max_frequency: cfg.dsp.max_frequency,
+    };
+
+    // Effect selection from config
+    let active_effect = match cfg.dsp.default_effect.as_str() {
+        "energy" => gui::EffectType::Energy,
+        "scroll" => gui::EffectType::Scroll,
+        _ => gui::EffectType::Spectrum,
+    };
+
+    // GUI channels
+    let (gui_data_tx, gui_data_rx) = crossbeam_channel::bounded(4);
+    let (gui_cmd_tx, gui_cmd_rx) = crossbeam_channel::bounded(4);
+    let (gui_event_tx, gui_event_rx) = crossbeam_channel::bounded(4);
+
+    // Clone config for processing thread
+    let cfg_clone = cfg.clone();
+    let derived_clone = derived;
+    let dsp_params_clone = dsp_params.clone();
+
+    // Spawn processing thread only if we have audio
+    let _processing_handle = if audio_rx.is_some() {
+        Some(std::thread::spawn(move || {
+            if let Err(e) = run_processing_loop(
+                cfg_clone,
+                derived_clone,
+                dsp_params_clone,
+                active_effect,
+                audio_rx.unwrap(),
+                Some(gui_data_tx),
+                Some(gui_cmd_rx),
+                Some(gui_event_tx),
+            ) {
+                error!(?e, "Processing loop failed");
+            }
+        }))
+    } else {
+        None
+    };
+
+    // Run GUI on main thread (required on Linux)
+    let _ = gui::run_gui(
+        gui::GuiChannels {
+            data_rx: gui_data_rx,
+            cmd_tx: gui_cmd_tx,
+            event_rx: gui_event_rx,
+        },
+        gui::GuiConfig {
+            sample_rate: cfg.audio.mic_rate,
+            min_freq: dsp_params.min_frequency,
+            max_freq: dsp_params.max_frequency,
+            initial_effect: active_effect,
+            control_only: cli.control_only,
+            cfg: &cfg,
+        },
+    );
+
+    Ok(())
+}
+
+/// Main processing loop that handles audio, DSP, visualization, and UDP output
+#[allow(clippy::too_many_arguments)]
+fn run_processing_loop(
+    mut cfg: config::Config,
+    derived: DerivedConfig,
+    mut dsp_params: DspParams,
+    initial_effect: gui::EffectType,
+    audio_rx: crossbeam_channel::Receiver<Vec<f32>>,
+    gui_tx: Option<crossbeam_channel::Sender<gui::GuiFrame>>,
+    gui_cmd_rx: Option<crossbeam_channel::Receiver<gui::GuiCommand>>,
+    gui_event_tx: Option<crossbeam_channel::Sender<gui::GuiEvent>>,
+) -> Result<()> {
+    // DSP state (will be recreated when frequency range changes)
+    let mut dsp = DspState::new(&cfg, dsp_params.clone())?;
+
+    // Effect states
+    let mut spectrum_state = SpectrumState::new(cfg.led.n_pixels as usize / 2);
+    let mut energy_state = EnergyState::new(cfg.led.n_pixels as usize / 2);
+    let mut scroll_state = ScrollState::new(cfg.led.n_pixels as usize / 2);
+
+    // Connection state - start disconnected
+    let mut udp: Option<UdpSender> = None;
+    let mut connected = false;
+
+    // Host mode - start in SolidColor mode
+    let mut host_mode = gui::HostMode::SolidColor;
+    let mut streaming_effect = initial_effect;
+    let mut solid_color = [255u8, 0, 0]; // Default red
+
+    let mut frame_id: u32 = 0;
+    let mut rgb = vec![[0u8; 3]; cfg.led.n_pixels as usize];
+
+    // Debug tracking for GUI
+    let mut last_debug_log = Instant::now();
+    let mut audio_chunks_received = 0u64;
+    let mut frames_sent_to_gui = 0u64;
+
+    // Helper to send event to GUI
+    let send_event = |event_tx: &Option<crossbeam_channel::Sender<gui::GuiEvent>>,
+                      event: gui::GuiEvent| {
+        if let Some(tx) = event_tx {
+            let _ = tx.try_send(event);
+        }
+    };
+
+    loop {
+        scheduler::sleep_until_next_frame(derived.frame_period);
+
+        // Handle GUI commands
+        if let Some(ref cmd_rx) = gui_cmd_rx {
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                match cmd {
+                    gui::GuiCommand::Connect(ip, port) => {
+                        info!(%ip, port, "Connecting to device");
+                        match UdpSender::new(&ip, port, cfg.led.n_pixels as usize) {
+                            Ok(sender) => {
+                                udp = Some(sender);
+                                connected = true;
+                                cfg.device.ip = ip;
+                                cfg.device.port = port;
+                                if let Err(e) = save_config(&cfg) {
+                                    error!(?e, "Failed to save config");
+                                }
+                                send_event(&gui_event_tx, gui::GuiEvent::Connected);
+                                info!("Connected to device");
+
+                                // Send initial state based on current mode
+                                if let Some(ref mut u) = udp {
+                                    match host_mode {
+                                        gui::HostMode::SolidColor => {
+                                            let _ = u.send_solid_color(solid_color);
+                                        }
+                                        gui::HostMode::DeviceEffect => {
+                                            // Will be set when user selects an effect
+                                        }
+                                        gui::HostMode::Idle => {
+                                            let _ = u.send_stop();
+                                        }
+                                        gui::HostMode::Streaming => {
+                                            // Streaming will start automatically
+                                        }
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let msg = format!("Failed to connect: {}", e);
+                                error!("{}", msg);
+                                send_event(&gui_event_tx, gui::GuiEvent::ConnectionError(msg));
+                            }
+                        }
+                    }
+                    gui::GuiCommand::Disconnect => {
+                        info!("Disconnecting from device");
+                        udp = None;
+                        connected = false;
+                        send_event(&gui_event_tx, gui::GuiEvent::Disconnected);
+                    }
+                    gui::GuiCommand::StartStreaming(effect) => {
+                        info!(?effect, "Switching to Streaming mode");
+                        host_mode = gui::HostMode::Streaming;
+                        streaming_effect = effect;
+                    }
+                    gui::GuiCommand::SetDeviceEffect(effect) => {
+                        info!(?effect, "Switching to DeviceEffect mode");
+                        host_mode = gui::HostMode::DeviceEffect;
+                        if let Some(ref mut u) = udp
+                            && let Err(e) = u.send_effect(effect)
+                        {
+                            error!(?e, "send effect failed");
+                        }
+                    }
+                    gui::GuiCommand::SetSolidColor(color) => {
+                        info!(?color, "Setting solid color");
+                        host_mode = gui::HostMode::SolidColor;
+                        solid_color = color;
+                        if let Some(ref mut u) = udp
+                            && let Err(e) = u.send_solid_color(color)
+                        {
+                            error!(?e, "send solid color failed");
+                        }
+                    }
+                    gui::GuiCommand::Stop => {
+                        info!("Switching to Idle mode");
+                        host_mode = gui::HostMode::Idle;
+                        if let Some(ref mut u) = udp
+                            && let Err(e) = u.send_stop()
+                        {
+                            error!(?e, "send stop failed");
+                        }
+                    }
+                    gui::GuiCommand::SetFrequencyRange(min, max) => {
+                        info!(min, max, "Frequency range changed");
+                        dsp_params.min_frequency = min;
+                        dsp_params.max_frequency = max;
+                        match DspState::new(&cfg, dsp_params.clone()) {
+                            Ok(new_dsp) => {
+                                dsp = new_dsp;
+                                info!("DSP state recreated");
+                            }
+                            Err(err) => {
+                                error!(?err, "Failed to recreate DSP state");
+                            }
+                        }
+                    }
+                    gui::GuiCommand::SetBrightness(brightness) => {
+                        info!(brightness, "Setting brightness");
+                        if let Some(ref mut u) = udp
+                            && let Err(e) =
+                                u.send_config(sonolux_shared::DeviceConfig { brightness })
+                        {
+                            error!(?e, "send config failed");
+                        }
+                    }
+                    gui::GuiCommand::DiscoverDevice => {
+                        if let Some(ip) =
+                            transport::mdns::discover_ledstrip(std::time::Duration::from_secs(2))
+                        {
+                            info!(%ip, "mDNS discovered device");
+                            send_event(&gui_event_tx, gui::GuiEvent::DeviceDiscovered(ip));
+                        } else {
+                            info!("mDNS discovery did not find a device");
+                        }
+                    }
+                }
+            }
+        }
+
+        // Only process audio and send pixels in Streaming mode when connected
+        if !connected || host_mode != gui::HostMode::Streaming {
+            // Drain audio buffer to prevent lag when switching back to streaming
+            while audio_rx.try_recv().is_ok() {}
+            continue;
+        }
+
+        // Drain to latest audio chunk within the frame
+        let mut latest: Option<Vec<f32>> = None;
+        while let Ok(chunk) = audio_rx.try_recv() {
+            audio_chunks_received += 1;
+            latest = Some(chunk);
+        }
+
+        // Periodic debug logging (every 5 seconds)
+        if last_debug_log.elapsed().as_secs() >= 5 {
+            info!(
+                frame_id,
+                audio_chunks_received,
+                frames_sent_to_gui,
+                ?host_mode,
+                connected,
+                "Processing loop health check"
+            );
+            last_debug_log = Instant::now();
+        }
+
+        if let Some(chunk) = latest {
+            // Check volume threshold using RMS
+            let rms = (chunk.iter().map(|&x| x * x).sum::<f32>() / chunk.len() as f32).sqrt();
+
+            if rms < cfg.audio.min_volume_threshold {
+                rgb.fill([0, 0, 0]);
+            } else if let Some(mel) = dsp.push_audio_and_compute_mel(&chunk) {
+                match streaming_effect {
+                    gui::EffectType::Spectrum => {
+                        visualize_spectrum(&mut spectrum_state, mel, &mut rgb)
+                    }
+                    gui::EffectType::Energy => visualize_energy(&mut energy_state, mel, &mut rgb),
+                    gui::EffectType::Scroll => visualize_scroll(&mut scroll_state, mel, &mut rgb),
+                }
+
+                if let Some(ref tx) = gui_tx
+                    && tx
+                        .try_send(gui::GuiFrame {
+                            mel: mel.to_vec(),
+                            rgb: rgb.clone(),
+                        })
+                        .is_ok()
+                {
+                    frames_sent_to_gui += 1;
+                }
+            }
+        }
+
+        // Apply gamma correction and send pixels (only in streaming mode)
+        if cfg.led.gamma {
+            sonolux_shared::gamma::apply_gamma_to_slice(&mut rgb);
+        }
+
+        if let Some(ref mut u) = udp
+            && let Err(err) = u.send_full(frame_id, &rgb, cfg.led.encoding_grb)
+        {
+            error!(?err, "udp send failed");
+        }
+        frame_id = frame_id.wrapping_add(1);
+    }
+}

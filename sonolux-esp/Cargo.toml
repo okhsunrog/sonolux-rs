@@ -1,0 +1,96 @@
+[package]
+edition      = "2024"
+name         = "sonolux-esp"
+rust-version = "1.88"
+version      = "0.1.0"
+
+[[bin]]
+name = "sonolux-esp"
+path = "./src/bin/main.rs"
+
+[dependencies]
+esp-hal = { version = "1.0.0", features = ["defmt", "esp32c3", "unstable"] }
+
+esp-rtos = { version = "0.2.0", features = [
+  "defmt",
+  "embassy",
+  "esp-alloc",
+  "esp-radio",
+  "esp32c3",
+] }
+
+defmt                  = "1.0.1"
+esp-bootloader-esp-idf = { version = "0.4.0", features = ["defmt", "esp32c3"] }
+
+embassy-net = { version = "0.7.1", features = [
+  "defmt",
+  "dhcpv4",
+  "medium-ethernet",
+  "multicast",
+  "tcp",
+  "udp",
+  "dns",
+] }
+embedded-io = { version = "0.7.1", features = ["defmt"] }
+embedded-io-async = { version = "0.7.0", features = ["defmt"] }
+esp-alloc = { version = "0.9.0", features = ["defmt"] }
+panic-rtt-target = { version = "0.2.0", features = ["defmt"] }
+rtt-target = { version = "0.6.2", features = ["defmt"] }
+# for more networking protocol support see https://crates.io/crates/edge-net
+embassy-executor = { version = "0.9.1", features = ["defmt"] }
+embassy-time = { version = "0.5.0", features = ["defmt"] }
+esp-radio = { version = "0.17.0", features = [
+  "defmt",
+  "esp-alloc",
+  "esp32c3",
+  "smoltcp",
+  "unstable",
+  "wifi",
+] }
+smoltcp = { version = "0.12.0", default-features = false, features = [
+  "defmt",
+  "medium-ethernet",
+  "multicast",
+  "proto-dhcpv4",
+  "proto-dns",
+  "proto-ipv4",
+  "socket-dns",
+  "socket-icmp",
+  "socket-raw",
+  "socket-tcp",
+  "socket-udp",
+  "socket-mdns",
+] }
+
+critical-section = "1.2.0"
+static_cell      = "2.1.1"
+ws2812-async = "0.3.0"
+smart-leds = "0.4.0"
+smart_led_effects = { git = "https://github.com/okhsunrog/smart-led-effects-rs", rev = "92c9657", default-features = false }
+embassy-sync = { version = "0.7.2", features = ["defmt"] }
+embassy-futures = "0.1.1"
+postcard = { version = "1.0", default-features = false }
+heapless = { version = "0.9", features = ["serde"] }
+serde = { version = "1.0", default-features = false }
+
+ergot = { version = "0.12.0", default-features = false, features = ["embassy-net-v0_7", "defmt-v1"] }
+bbq2 = { version = "0.4.2", default-features = false, features = ["critical-section", "maitake-sync-0_2"] }
+maitake-sync = { version = "0.2.2", default-features = false }
+mutex = { version = "1.0.0", features = ["impl-critical-section"] }
+
+sonolux-shared = { path = "../sonolux-shared", features = ["defmt"] }
+sonolux-runtime = { path = "../sonolux-runtime", default-features = false, features = ["defmt"] }
+
+[profile.dev]
+# Rust debug is too slow.
+# For debug builds always builds with some optimization
+opt-level = "s"
+
+[profile.release]
+codegen-units    = 1     # LLVM can perform better optimizations using a single thread
+debug            = 2
+debug-assertions = false
+incremental      = false
+lto              = 'fat'
+opt-level        = 's'
+overflow-checks  = false

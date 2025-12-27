@@ -1,13 +1,13 @@
 [workspace]
 resolver = "3"
 members = [
-    "led-shared",
-    "led-runtime",
-    "led-sim",
-    "led-host-part",
+    "sonolux-shared",
+    "sonolux-runtime",
+    "sonolux-sim",
+    "sonolux-host",
 ]
 exclude = [
-    "led-esp-rs",
+    "sonolux-esp",
 ]
 
 [workspace.package]
@@ -15,5 +15,5 @@ edition = "2024"
 version = "0.1.0"
 
 [workspace.dependencies]
-led-shared = { path = "led-shared" }
-led-runtime = { path = "led-runtime" }
+sonolux-shared = { path = "sonolux-shared" }
+sonolux-runtime = { path = "sonolux-runtime" }
