@@ -1262,6 +1262,7 @@ dependencies = [
  "esp-radio",
  "esp-rtos",
  "heapless 0.9.1",
+ "led-runtime",
  "led-shared",
  "maitake-sync",
  "mutex",
@@ -1274,6 +1275,17 @@ dependencies = [
  "smoltcp",
  "static_cell",
  "ws2812-async",
+]
+
+[[package]]
+name = "led-runtime"
+version = "0.1.0"
+dependencies = [
+ "embassy-time",
+ "led-shared",
+ "rand_core 0.9.3",
+ "smart-leds-trait",
+ "smart_led_effects",
 ]
 
 [[package]]
@@ -1673,9 +1685,6 @@ name = "rgb"
 version = "0.8.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c6a884d2998352bb4daf0183589aec883f16a6da1f4dde84d8e2e9a5409a1ce"
-dependencies = [
- "bytemuck",
-]
 
 [[package]]
 name = "riscv"
@@ -1870,16 +1879,7 @@ version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66df34e571fa9993fa6f99131a374d58ca3d694b75f9baac93458fe0d6057bf0"
 dependencies = [
- "smart-leds-trait 0.3.2",
-]
-
-[[package]]
-name = "smart-leds-trait"
-version = "0.2.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebf6d833fa93f16a1c1874e62c2aebe8567e5bdd436d59bf543ed258b6f7a8e3"
-dependencies = [
- "rgb",
+ "smart-leds-trait",
 ]
 
 [[package]]
@@ -1894,11 +1894,11 @@ dependencies = [
 [[package]]
 name = "smart_led_effects"
 version = "0.1.8"
-source = "git+https://github.com/okhsunrog/smart-led-effects-rs?rev=3f716efe10205dd2fd609e4382b6377d4dadbde6#3f716efe10205dd2fd609e4382b6377d4dadbde6"
+source = "git+https://github.com/okhsunrog/smart-led-effects-rs?rev=92c9657#92c9657f2a58211d0d6a750a69e90c9de9a30a0a"
 dependencies = [
  "palette",
  "rand_core 0.9.3",
- "smart-leds-trait 0.2.1",
+ "smart-leds-trait",
 ]
 
 [[package]]
@@ -2350,7 +2350,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d7c5ad5e4bdc121601e401fdf7271b312dc0fa066ba7d1d6a899e65b3a3b723d"
 dependencies = [
  "embedded-hal-async",
- "smart-leds-trait 0.3.2",
+ "smart-leds-trait",
 ]
 
 [[package]]

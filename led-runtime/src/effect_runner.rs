@@ -1,57 +1,46 @@
-use crate as led_esp_rs;
-use smart_led_effects::strip::EffectIterator; // access MAX_PIXELS and gamma
+use rand_core::RngCore;
+use smart_led_effects::strip::EffectIterator;
+use smart_leds_trait::RGB8;
 
-/// Effect state holder (avoids Box/dyn)
-pub enum EffectState {
-    Rainbow(smart_led_effects::strip::Rainbow<{ led_esp_rs::MAX_PIXELS }>),
-    Fire(smart_led_effects::strip::Fire<{ led_esp_rs::MAX_PIXELS }, esp_hal::rng::Rng>),
-    Breathe(smart_led_effects::strip::Breathe<{ led_esp_rs::MAX_PIXELS }>),
-    SnowSparkle(
-        smart_led_effects::strip::SnowSparkle<{ led_esp_rs::MAX_PIXELS }, esp_hal::rng::Rng>,
-    ),
-    Twinkle(smart_led_effects::strip::Twinkle<{ led_esp_rs::MAX_PIXELS }, esp_hal::rng::Rng>),
-    Cylon(smart_led_effects::strip::Cylon<{ led_esp_rs::MAX_PIXELS }>),
-    RunningLights(smart_led_effects::strip::RunningLights<{ led_esp_rs::MAX_PIXELS }>),
+/// Effect state holder (avoids Box/dyn), generic over pixel count and RNG
+pub enum EffectRunner<const N: usize, R: RngCore> {
+    Rainbow(smart_led_effects::strip::Rainbow<N>),
+    Fire(smart_led_effects::strip::Fire<N, R>),
+    Breathe(smart_led_effects::strip::Breathe<N>),
+    SnowSparkle(smart_led_effects::strip::SnowSparkle<N, R>),
+    Twinkle(smart_led_effects::strip::Twinkle<N, R>),
+    Cylon(smart_led_effects::strip::Cylon<N>),
+    RunningLights(smart_led_effects::strip::RunningLights<N>),
     None,
 }
 
-impl Default for EffectState {
+impl<const N: usize, R: RngCore> Default for EffectRunner<N, R> {
     fn default() -> Self {
-        Self::new()
+        Self::None
     }
 }
 
-impl EffectState {
+impl<const N: usize, R: RngCore> EffectRunner<N, R> {
+    /// Create a new empty effect runner
     pub fn new() -> Self {
         Self::None
     }
-    pub fn init(&mut self, effect: led_shared::Effect) {
-        *self = match effect {
+
+    /// Initialize with a specific effect, consuming the RNG for effects that need it
+    pub fn init(effect: led_shared::Effect, rng: R) -> Self {
+        match effect {
             led_shared::Effect::Rainbow => {
                 Self::Rainbow(smart_led_effects::strip::Rainbow::new(None))
             }
             led_shared::Effect::Fire => {
-                let rng = esp_hal::rng::Rng::new();
                 Self::Fire(smart_led_effects::strip::Fire::new(rng, None, None))
             }
             led_shared::Effect::Breathe { color } => {
-                let rgb = smart_led_effects::RGB8 {
-                    r: color[0],
-                    g: color[1],
-                    b: color[2],
-                };
-                Self::Breathe(smart_led_effects::strip::Breathe::new_fixed(
-                    Some(rgb),
-                    None,
-                ))
+                let rgb = RGB8::new(color[0], color[1], color[2]);
+                Self::Breathe(smart_led_effects::strip::Breathe::new_fixed(Some(rgb), None))
             }
             led_shared::Effect::SnowSparkle { color } => {
-                let rng = esp_hal::rng::Rng::new();
-                let rgb = smart_led_effects::RGB8 {
-                    r: color[0],
-                    g: color[1],
-                    b: color[2],
-                };
+                let rgb = RGB8::new(color[0], color[1], color[2]);
                 Self::SnowSparkle(smart_led_effects::strip::SnowSparkle::new(
                     rng,
                     Some(rgb),
@@ -61,7 +50,6 @@ impl EffectState {
                 ))
             }
             led_shared::Effect::Twinkle => {
-                let rng = esp_hal::rng::Rng::new();
                 Self::Twinkle(smart_led_effects::strip::Twinkle::new(
                     rng, None, None, None, None,
                 ))
@@ -71,20 +59,18 @@ impl EffectState {
                 Self::Cylon(smart_led_effects::strip::Cylon::new(srgb, None, None))
             }
             led_shared::Effect::RunningLights { color } => {
-                let rgb = smart_led_effects::RGB8 {
-                    r: color[0],
-                    g: color[1],
-                    b: color[2],
-                };
+                let rgb = RGB8::new(color[0], color[1], color[2]);
                 Self::RunningLights(smart_led_effects::strip::RunningLights::new(
                     Some(rgb),
                     false,
                     None,
                 ))
             }
-        };
+        }
     }
-    pub fn render(&mut self, buf: &mut [smart_leds::RGB8], dt_ms: u32) -> Option<usize> {
+
+    /// Render the next frame into the buffer
+    pub fn render(&mut self, buf: &mut [RGB8], dt_ms: u32) -> Option<usize> {
         match self {
             Self::Rainbow(e) => e.next_line(buf, dt_ms),
             Self::Fire(e) => e.next_line(buf, dt_ms),
@@ -96,8 +82,14 @@ impl EffectState {
             Self::None => None,
         }
     }
+
+    /// Check if the runner has an active effect
+    pub fn is_active(&self) -> bool {
+        !matches!(self, Self::None)
+    }
 }
 
+/// Compare two effects for equality (same type and same parameters)
 pub fn effects_equal(a: led_shared::Effect, b: led_shared::Effect) -> bool {
     use core::mem::discriminant;
     discriminant(&a) == discriminant(&b)
@@ -120,5 +112,3 @@ pub fn effects_equal(a: led_shared::Effect, b: led_shared::Effect) -> bool {
             _ => true,
         }
 }
-
-// Using esp_hal::rng::Rng directly for random-driven effects.

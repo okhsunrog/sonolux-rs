@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Simple LED strip control application with GUI
 #[derive(Parser, Debug)]
@@ -19,7 +19,7 @@ pub struct Cli {
     pub control_only: bool,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Config {
     pub device: Device,
     pub led: Led,
@@ -28,13 +28,13 @@ pub struct Config {
     pub dsp: Dsp,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Device {
     pub ip: IpAddr,
     pub port: u16,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Led {
     pub n_pixels: u16,
     #[serde(default = "default_true")]
@@ -43,7 +43,7 @@ pub struct Led {
     pub encoding_grb: bool,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Audio {
     pub mic_rate: u32,
     pub fps: u32,
@@ -53,7 +53,7 @@ pub struct Audio {
     pub min_volume_threshold: f32,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Dsp {
     #[serde(default = "default_n_fft_bins")]
     pub n_fft_bins: usize,
@@ -125,32 +125,41 @@ impl Default for Config {
                 encoding_grb: false,
             },
             audio: Audio {
-                mic_rate: 44100,
+                mic_rate: 48000,
                 fps: 60,
                 rolling_history: 2,
-                min_volume_threshold: 1e-4,
+                min_volume_threshold: 1e-7,
             },
             dsp: Dsp::default(),
         }
     }
 }
 
+const APP_NAME: &str = "led-host";
+
 pub fn load_config(cli: &Cli) -> Result<(Config, DerivedConfig)> {
-    let path = cli
-        .config
-        .clone()
-        .unwrap_or_else(|| PathBuf::from("config.toml"));
-    let cfg = if path.exists() {
+    let cfg = if let Some(path) = &cli.config {
+        // Load from specified file
         let txt =
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+            fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         toml::from_str::<Config>(&txt).with_context(|| format!("parsing {}", path.display()))?
     } else {
-        Config::default()
+        // Load from confy's default location (creates with defaults if missing)
+        confy::load(APP_NAME, None).context("loading config from default location")?
     };
 
     // Derived + validation
     let derived = derive(&cfg)?;
     Ok((cfg, derived))
+}
+
+pub fn save_config(cfg: &Config) -> Result<()> {
+    confy::store(APP_NAME, None, cfg).context("saving config")?;
+    Ok(())
+}
+
+pub fn get_config_path() -> Option<PathBuf> {
+    confy::get_configuration_file_path(APP_NAME, None).ok()
 }
 
 fn derive(cfg: &Config) -> Result<DerivedConfig> {

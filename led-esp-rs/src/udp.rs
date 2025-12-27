@@ -18,6 +18,8 @@ use led_shared::{
     SetConfigTopic, SetEffectTopic, SetPixelsTopic, SetSolidColorTopic, StopTopic,
 };
 
+use crate::{LedCommand, LED_COMMAND_CHANNEL, MAX_PIXELS};
+
 const OUT_QUEUE_SIZE: usize = 4096;
 
 type ErgotStack = kit::EdgeStack<&'static Queue, CriticalSectionRawMutex>;
@@ -100,33 +102,30 @@ async fn handle_pixels() {
     let subber = STACK.topics().bounded_receiver::<SetPixelsTopic, 4>(None);
     let subber = pin!(subber);
     let mut hdl = subber.subscribe();
+    let sender = LED_COMMAND_CHANNEL.sender();
 
     loop {
         let msg = hdl.recv().await;
         let pixels = &msg.t;
 
         let n_pixels = pixels.pixels.len() / 3;
-        if n_pixels > crate::MAX_PIXELS {
+        if n_pixels > MAX_PIXELS {
             warn!(
                 "Pixel count {} exceeds maximum {}",
                 n_pixels,
-                crate::MAX_PIXELS
+                MAX_PIXELS
             );
             continue;
         }
 
-        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::Streaming;
-
-        {
-            let mut pix = crate::PIXELS.lock().await;
-            pix[..pixels.pixels.len()].copy_from_slice(&pixels.pixels);
+        // Copy pixels into a heapless Vec for the command
+        let mut pixel_data: heapless::Vec<u8, { MAX_PIXELS * 3 }> = heapless::Vec::new();
+        if pixel_data.extend_from_slice(&pixels.pixels).is_err() {
+            warn!("Failed to copy pixel data");
+            continue;
         }
 
-        {
-            let mut meta = crate::PIXEL_META.lock().await;
-            meta.n_pixels = n_pixels;
-            meta.new_frame = true;
-        }
+        sender.send(LedCommand::SetPixels(pixel_data)).await;
     }
 }
 
@@ -135,14 +134,14 @@ async fn handle_effects() {
     let subber = STACK.topics().bounded_receiver::<SetEffectTopic, 4>(None);
     let subber = pin!(subber);
     let mut hdl = subber.subscribe();
+    let sender = LED_COMMAND_CHANNEL.sender();
 
     loop {
         let msg = hdl.recv().await;
         let effect = msg.t.effect;
 
-        info!("SetEffect: {:?}", effect);
-        *crate::EFFECT_CONFIG.lock().await = Some(effect);
-        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::Effect;
+        info!("SetEffect received: {:?}", effect);
+        sender.send(LedCommand::SetEffect(effect)).await;
     }
 }
 
@@ -151,14 +150,18 @@ async fn handle_solid_color() {
     let subber = STACK.topics().bounded_receiver::<SetSolidColorTopic, 4>(None);
     let subber = pin!(subber);
     let mut hdl = subber.subscribe();
+    let sender = LED_COMMAND_CHANNEL.sender();
 
     loop {
         let msg = hdl.recv().await;
         let color = &msg.t;
 
-        info!("SetSolidColor: RGB({}, {}, {})", color.r, color.g, color.b);
-        *crate::SOLID_COLOR.lock().await = [color.r, color.g, color.b];
-        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::SolidColor;
+        info!("SetSolidColor received: RGB({}, {}, {})", color.r, color.g, color.b);
+        sender.send(LedCommand::SetSolidColor {
+            r: color.r,
+            g: color.g,
+            b: color.b,
+        }).await;
     }
 }
 
@@ -167,13 +170,14 @@ async fn handle_config() {
     let subber = STACK.topics().bounded_receiver::<SetConfigTopic, 4>(None);
     let subber = pin!(subber);
     let mut hdl = subber.subscribe();
+    let sender = LED_COMMAND_CHANNEL.sender();
 
     loop {
         let msg = hdl.recv().await;
-        let config = &msg.t;
+        let config = msg.t.clone();
 
-        info!("SetConfig: brightness={}", config.brightness);
-        crate::DEVICE_CONFIG.lock().await.brightness = config.brightness;
+        info!("SetConfig received: brightness={}", config.brightness);
+        sender.send(LedCommand::SetConfig(config)).await;
     }
 }
 
@@ -182,11 +186,12 @@ async fn handle_stop() {
     let subber = STACK.topics().bounded_receiver::<StopTopic, 4>(None);
     let subber = pin!(subber);
     let mut hdl = subber.subscribe();
+    let sender = LED_COMMAND_CHANNEL.sender();
 
     loop {
         let _msg = hdl.recv().await;
 
         info!("Stop command received");
-        *crate::DEVICE_MODE.lock().await = crate::DeviceMode::Idle;
+        sender.send(LedCommand::Stop).await;
     }
 }

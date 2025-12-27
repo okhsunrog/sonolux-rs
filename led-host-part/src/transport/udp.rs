@@ -79,16 +79,23 @@ impl UdpSender {
         Ok(())
     }
 
-    pub fn set_target(&mut self, ip: &IpAddr, port: u16) {
-        let target_addr = format!("{}:{}", ip, port);
-        let stack = self.stack.clone();
-        let queue = self.queue.clone();
+    /// Recreate the UDP sender with a new target.
+    /// Returns a new UdpSender or an error.
+    pub fn with_new_target(ip: &IpAddr, port: u16, n_pixels: usize) -> Result<Self> {
+        Self::new(ip, port, n_pixels)
+    }
 
-        self.runtime.spawn(async move {
-            if let Err(e) = Self::setup_interface(&stack, &queue, &target_addr).await {
+    pub fn set_target(&mut self, ip: &IpAddr, port: u16) {
+        // Recreate the sender with the new target
+        match Self::with_new_target(ip, port, self.n_pixels) {
+            Ok(new_sender) => {
+                *self = new_sender;
+                tracing::info!(%ip, port, "UDP target updated");
+            }
+            Err(e) => {
                 tracing::error!(?e, "failed to set new target");
             }
-        });
+        }
     }
 
     pub fn send_full(&mut self, frame_id: u32, rgb: &[[u8; 3]], encoding_grb: bool) -> Result<()> {

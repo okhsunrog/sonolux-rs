@@ -66,7 +66,7 @@ critical-section = "1.2.0"
 static_cell      = "2.1.1"
 ws2812-async = "0.3.0"
 smart-leds = "0.4.0"
-smart_led_effects = { git = "https://github.com/okhsunrog/smart-led-effects-rs", rev = "3f716efe10205dd2fd609e4382b6377d4dadbde6", default-features = false }
+smart_led_effects = { git = "https://github.com/okhsunrog/smart-led-effects-rs", rev = "92c9657", default-features = false }
 embassy-sync = { version = "0.7.2", features = ["defmt"] }
 embassy-futures = "0.1.1"
 postcard = { version = "1.0", default-features = false }
@@ -79,6 +79,7 @@ maitake-sync = { version = "0.2.2", default-features = false }
 mutex = { version = "1.0.0", features = ["impl-critical-section"] }
 
 led-shared = { path = "../led-shared", features = ["defmt"] }
+led-runtime = { path = "../led-runtime", default-features = false, features = ["defmt"] }
 
 [profile.dev]
 # Rust debug is too slow.

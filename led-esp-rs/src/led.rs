@@ -1,18 +1,10 @@
 use defmt::info;
 use embassy_time::{Duration, Timer};
-use smart_leds::{RGB8, SmartLedsWriteAsync};
 use ws2812_async::{Rgb, Ws2812};
 
-use crate::MAX_PIXELS;
+use crate::{LedCommand, LED_COMMAND_CHANNEL, MAX_PIXELS};
 
-use crate::DEVICE_CONFIG;
-use crate::DEVICE_MODE;
-use crate::DeviceMode;
-use crate::EFFECT_CONFIG;
-use crate::PIXEL_META;
-use crate::PIXELS;
-
-use crate::effects::{EffectState, effects_equal};
+use led_runtime::LedController;
 
 /// LED refresh interval in milliseconds
 const LED_REFRESH_INTERVAL_MS: u64 = 2;
@@ -44,101 +36,49 @@ pub async fn led_task(
         .into_async();
 
     const NBUF: usize = 12 * MAX_PIXELS;
-    let mut ws: Ws2812<_, Rgb, NBUF> = Ws2812::new(spi_bus);
+    let ws: Ws2812<_, Rgb, NBUF> = Ws2812::new(spi_bus);
 
-    let mut rgb_buf = [RGB8::new(0, 0, 0); MAX_PIXELS];
+    // Create hardware RNG
+    let rng = esp_hal::rng::Rng::new();
 
-    let mut current_effect_kind: Option<led_shared::Effect> = None;
-    let mut effect_state = EffectState::new();
+    // Create LED controller from led-runtime
+    let mut controller: LedController<_, _, MAX_PIXELS> = LedController::new(ws, rng);
+
+    info!("LED controller initialized");
+
+    let receiver = LED_COMMAND_CHANNEL.receiver();
 
     loop {
-        let mode = *DEVICE_MODE.lock().await;
-        let brightness = DEVICE_CONFIG.lock().await.brightness;
-
-        match mode {
-            DeviceMode::Idle => {
-                rgb_buf.fill(RGB8::new(0, 0, 0));
-                let _ = ws.write(rgb_buf.into_iter()).await;
-            }
-            DeviceMode::Streaming => {
-                let mut n_pixels = 0usize;
-                {
-                    let mut meta = PIXEL_META.lock().await;
-                    if meta.new_frame {
-                        n_pixels = meta.n_pixels;
-                        meta.new_frame = false;
-                    }
+        // Process any pending commands (non-blocking)
+        while let Ok(cmd) = receiver.try_receive() {
+            match cmd {
+                LedCommand::SetPixels(pixels) => {
+                    controller.set_pixels(&pixels);
                 }
-                if n_pixels > 0 {
-                    {
-                        let pix = PIXELS.lock().await;
-                        for i in 0..n_pixels {
-                            let src_r = pix[i * 3];
-                            let src_g = pix[i * 3 + 1];
-                            let src_b = pix[i * 3 + 2];
-                            // In streaming mode, the host sends gamma-corrected bytes.
-                            // Apply only brightness scaling here.
-                            let mut r = src_r;
-                            let mut g = src_g;
-                            let mut b = src_b;
-                            if brightness < 255 {
-                                r = ((r as u16 * brightness as u16) / 255) as u8;
-                                g = ((g as u16 * brightness as u16) / 255) as u8;
-                                b = ((b as u16 * brightness as u16) / 255) as u8;
-                            }
-                            rgb_buf[i] = RGB8::new(r, g, b);
-                        }
-                    }
-                    for px in &mut rgb_buf[n_pixels..] {
-                        *px = RGB8::new(0, 0, 0);
-                    }
-                    let _ = ws.write(rgb_buf.into_iter()).await;
+                LedCommand::SetEffect(effect) => {
+                    info!("Setting effect: {:?}", effect);
+                    controller.set_effect(effect);
                 }
-            }
-            DeviceMode::Effect => {
-                let effect_cfg = *EFFECT_CONFIG.lock().await;
-                if let Some(cfg) = effect_cfg {
-                    let need_reinit = match current_effect_kind {
-                        None => true,
-                        Some(prev) => !effects_equal(prev, cfg),
-                    };
-                    if need_reinit {
-                        effect_state.init(cfg);
-                        current_effect_kind = Some(cfg);
-                        info!("Effect initialized: {:?}", cfg);
-                    }
-                    if let Some(len) =
-                        effect_state.render(&mut rgb_buf, LED_REFRESH_INTERVAL_MS as u32)
-                    {
-                        for px in rgb_buf.iter_mut().take(len) {
-                            let mut r = led_shared::gamma::apply_gamma_u8(px.r);
-                            let mut g = led_shared::gamma::apply_gamma_u8(px.g);
-                            let mut b = led_shared::gamma::apply_gamma_u8(px.b);
-                            if brightness < 255 {
-                                r = ((r as u16 * brightness as u16) / 255) as u8;
-                                g = ((g as u16 * brightness as u16) / 255) as u8;
-                                b = ((b as u16 * brightness as u16) / 255) as u8;
-                            }
-                            *px = RGB8::new(r, g, b);
-                        }
-                        let _ = ws.write(rgb_buf.into_iter()).await;
-                    }
+                LedCommand::SetSolidColor { r, g, b } => {
+                    info!("Setting solid color: RGB({}, {}, {})", r, g, b);
+                    controller.set_solid_color(r, g, b);
                 }
-            }
-            DeviceMode::SolidColor => {
-                let color = *crate::SOLID_COLOR.lock().await;
-                let mut r = led_shared::gamma::apply_gamma_u8(color[0]);
-                let mut g = led_shared::gamma::apply_gamma_u8(color[1]);
-                let mut b = led_shared::gamma::apply_gamma_u8(color[2]);
-                if brightness < 255 {
-                    r = ((r as u16 * brightness as u16) / 255) as u8;
-                    g = ((g as u16 * brightness as u16) / 255) as u8;
-                    b = ((b as u16 * brightness as u16) / 255) as u8;
+                LedCommand::SetConfig(config) => {
+                    info!("Setting config: brightness={}", config.brightness);
+                    controller.set_config(config);
                 }
-                rgb_buf.fill(RGB8::new(r, g, b));
-                let _ = ws.write(rgb_buf.into_iter()).await;
+                LedCommand::Stop => {
+                    info!("Stopping");
+                    controller.stop();
+                }
             }
         }
+
+        // Tick the controller (renders and writes to strip)
+        if let Err(e) = controller.tick().await {
+            defmt::error!("LED tick error: {:?}", defmt::Debug2Format(&e));
+        }
+
         Timer::after(Duration::from_millis(LED_REFRESH_INTERVAL_MS)).await;
     }
 }

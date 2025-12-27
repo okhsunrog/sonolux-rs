@@ -13,54 +13,30 @@ macro_rules! mk_static {
 }
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::Mutex;
+use embassy_sync::channel::Channel;
 
-// Shared pixel buffer for UDP task -> LED task
+/// Maximum number of pixels supported
 pub const MAX_PIXELS: usize = 512;
-pub static PIXELS: Mutex<CriticalSectionRawMutex, [u8; MAX_PIXELS * 3]> =
-    Mutex::new([0u8; MAX_PIXELS * 3]);
-pub static PIXEL_META: Mutex<CriticalSectionRawMutex, PixelMeta> =
-    Mutex::new(PixelMeta { n_pixels: 0, new_frame: false });
 
-#[derive(Clone, Copy)]
-pub struct PixelMeta {
-    pub n_pixels: usize,
-    pub new_frame: bool,
+/// Commands sent from UDP handlers to the LED controller task
+#[derive(Clone)]
+pub enum LedCommand {
+    /// Set raw pixel data (streaming mode)
+    SetPixels(heapless::Vec<u8, { MAX_PIXELS * 3 }>),
+    /// Set a built-in effect
+    SetEffect(led_shared::Effect),
+    /// Set solid color for all pixels
+    SetSolidColor { r: u8, g: u8, b: u8 },
+    /// Update device configuration (brightness, etc.)
+    SetConfig(led_shared::DeviceConfig),
+    /// Stop and go to idle mode
+    Stop,
 }
 
-// Device configuration
-pub static DEVICE_CONFIG: Mutex<CriticalSectionRawMutex, DeviceConfigState> =
-    Mutex::new(DeviceConfigState {
-        brightness: 255, // Full brightness by default
-    });
-
-#[derive(Clone, Copy)]
-pub struct DeviceConfigState {
-    pub brightness: u8,
-}
-
-// Current operating mode
-pub static DEVICE_MODE: Mutex<CriticalSectionRawMutex, DeviceMode> =
-    Mutex::new(DeviceMode::Idle);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum DeviceMode {
-    Idle,
-    Streaming,
-    Effect,
-    SolidColor,
-}
-
-// Current effect configuration (only used in Effect mode)
-pub static EFFECT_CONFIG: Mutex<CriticalSectionRawMutex, Option<led_shared::Effect>> =
-    Mutex::new(None);
-
-// Solid color (only used in SolidColor mode)
-pub static SOLID_COLOR: Mutex<CriticalSectionRawMutex, [u8; 3]> =
-    Mutex::new([0, 0, 0]);
+/// Channel for sending commands to the LED controller
+pub static LED_COMMAND_CHANNEL: Channel<CriticalSectionRawMutex, LedCommand, 8> = Channel::new();
 
 // Public modules used by the binary crate
-pub mod effects;
 pub mod led;
 pub mod mdns;
 pub mod net;
