@@ -13,18 +13,13 @@ use embassy_time::{Duration, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use panic_rtt_target as _;
+use sonolux_esp::{led, mdns, net, udp};
 
 extern crate alloc;
 
 // This creates a default app-descriptor required by the esp-idf bootloader.
 // For more information see: <https://docs.espressif.com/projects/esp-idf/en/stable/esp32/api-reference/system/app_image_format.html#application-description>
 esp_bootloader_esp_idf::esp_app_desc!();
-
-// modules split from the original large main.rs
-use sonolux_esp::{led, mdns, net, udp};
-
-/// Create an effect based on configuration
-// fn create_effect removed (old API)
 
 #[esp_rtos::main]
 async fn main(spawner: Spawner) -> ! {
@@ -44,13 +39,9 @@ async fn main(spawner: Spawner) -> ! {
     info!("Embassy initialized");
 
     // WiFi radio and network stack
-    let radio_ctrl = &*sonolux_esp::mk_static!(
-        esp_radio::Controller<'static>,
-        esp_radio::init().expect("radio init")
-    );
-    let (controller, interfaces) =
-        esp_radio::wifi::new(radio_ctrl, peripherals.WIFI, Default::default()).expect("wifi new");
-    let wifi_interface = interfaces.sta;
+    let controller = esp_radio::wifi::WifiController::new(peripherals.WIFI, Default::default())
+        .expect("wifi controller");
+    let wifi_interface = esp_radio::wifi::Interface::station();
 
     let net_cfg = embassy_net::Config::dhcpv4(Default::default());
     let rng = esp_hal::rng::Rng::new();
@@ -60,8 +51,8 @@ async fn main(spawner: Spawner) -> ! {
     let (stack_val, runner) = embassy_net::new(wifi_interface, net_cfg, resources, seed);
     let stack: &'static Stack<'static> = sonolux_esp::mk_static!(Stack<'static>, stack_val);
 
-    spawner.spawn(net::connection(controller)).ok();
-    spawner.spawn(net::net_task(runner)).ok();
+    spawner.spawn(net::connection(controller).expect("spawn wifi connection task"));
+    spawner.spawn(net::net_task(runner).expect("spawn network task"));
 
     // Wait for link and IP
     loop {
@@ -80,16 +71,16 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     // Start mDNS responder for device discovery
-    spawner.spawn(mdns::mdns_task(*stack)).ok();
+    spawner.spawn(mdns::mdns_task(*stack).expect("spawn mDNS task"));
 
     // Start UDP receiver (with ergot)
-    spawner.spawn(udp::udp_task(*stack, spawner)).ok();
+    spawner.spawn(udp::udp_task(*stack, spawner).expect("spawn UDP task"));
 
     // LED render task: pass owned SPI2 and MOSI to avoid unsafe steals
     let spi2 = peripherals.SPI2;
     let mosi = peripherals.GPIO4; // connect to LED DIN
     let dma_ch0 = peripherals.DMA_CH0;
-    spawner.spawn(led::led_task(spi2, mosi, dma_ch0)).ok();
+    spawner.spawn(led::led_task(spi2, mosi, dma_ch0).expect("spawn LED task"));
     loop {
         Timer::after(Duration::from_secs(1)).await;
     }

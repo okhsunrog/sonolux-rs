@@ -232,7 +232,8 @@ impl DeviceEffectChoice {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = root_ui.ctx().clone();
         // Check for new data
         while let Ok(frame) = self.rx.try_recv() {
             self.last = Some(frame);
@@ -269,7 +270,7 @@ impl eframe::App for App {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
+                .show(&ctx, |ui| {
                     ui.label(&error_msg);
                     ui.add_space(10.0);
                     if ui.button("OK").clicked() {
@@ -278,7 +279,7 @@ impl eframe::App for App {
                 });
         }
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root_ui, |ui| {
             if self.control_only {
                 self.render_control_only_ui(ui);
             } else {
@@ -377,19 +378,19 @@ impl App {
                 plot_ui.line(
                     Line::new("R", self.r_points.clone())
                         .color(egui::Color32::from_rgba_unmultiplied(255, 30, 30, 200))
-                        .width(3.0),
+                        .width(3.0_f32),
                 );
                 // Green channel - matching Python: (30, 255, 30, 200)
                 plot_ui.line(
                     Line::new("G", self.g_points.clone())
                         .color(egui::Color32::from_rgba_unmultiplied(30, 255, 30, 200))
-                        .width(3.0),
+                        .width(3.0_f32),
                 );
                 // Blue channel - matching Python: (30, 30, 255, 200)
                 plot_ui.line(
                     Line::new("B", self.b_points.clone())
                         .color(egui::Color32::from_rgba_unmultiplied(30, 30, 255, 200))
-                        .width(3.0),
+                        .width(3.0_f32),
                 );
             });
 

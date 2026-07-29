@@ -1,4 +1,4 @@
 [toolchain]
-channel    = "stable"
-components = ["rust-src"]
+channel    = "nightly-2026-07-22"
+components = ["clippy", "rust-src", "rustfmt"]
 targets = ["riscv32imc-unknown-none-elf"]

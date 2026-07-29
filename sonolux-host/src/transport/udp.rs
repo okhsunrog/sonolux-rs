@@ -2,10 +2,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
-use ergot::interface_manager::profiles::direct_edge::tokio_udp::InterfaceKind;
 use ergot::interface_manager::utils::std::StdQueue;
 use ergot::toolkits::tokio_udp::{
-    EdgeStack, new_controller_stack, new_std_queue, register_edge_interface,
+    EdgeStack, new_controller_stack, new_std_queue, register_edge_controller_interface,
 };
 use tokio::net::UdpSocket;
 use tokio::runtime::Runtime;
@@ -18,8 +17,9 @@ use sonolux_shared::{
 
 pub struct UdpSender {
     stack: EdgeStack,
-    queue: StdQueue,
-    runtime: Arc<Runtime>,
+    // Keep the interface queue and its worker runtime alive.
+    _queue: StdQueue,
+    _runtime: Arc<Runtime>,
     n_pixels: usize,
 }
 
@@ -58,8 +58,8 @@ impl UdpSender {
 
         Ok(Self {
             stack,
-            queue,
-            runtime,
+            _queue: queue,
+            _runtime: runtime,
             n_pixels,
         })
     }
@@ -74,33 +74,14 @@ impl UdpSender {
             .await
             .with_context(|| format!("failed to connect to {}", target_addr))?;
 
-        register_edge_interface(stack, udp_socket, queue, InterfaceKind::Controller)
+        register_edge_controller_interface(stack, udp_socket, queue, None, None)
             .await
             .map_err(|e| anyhow::anyhow!("failed to register ergot interface: {:?}", e))?;
 
         Ok(())
     }
 
-    /// Recreate the UDP sender with a new target.
-    /// Returns a new UdpSender or an error.
-    pub fn with_new_target(ip: &IpAddr, port: u16, n_pixels: usize) -> Result<Self> {
-        Self::new(ip, port, n_pixels)
-    }
-
-    pub fn set_target(&mut self, ip: &IpAddr, port: u16) {
-        // Recreate the sender with the new target
-        match Self::with_new_target(ip, port, self.n_pixels) {
-            Ok(new_sender) => {
-                *self = new_sender;
-                tracing::info!(%ip, port, "UDP target updated");
-            }
-            Err(e) => {
-                tracing::error!(?e, "failed to set new target");
-            }
-        }
-    }
-
-    pub fn send_full(&mut self, frame_id: u32, rgb: &[[u8; 3]], encoding_grb: bool) -> Result<()> {
+    pub fn send_full(&mut self, frame_id: u32, rgb: &[[u8; 3]]) -> Result<()> {
         if rgb.len() != self.n_pixels {
             bail!(
                 "pixel count mismatch: got {}, expected {}",
@@ -120,21 +101,14 @@ impl UdpSender {
 
         let mut pixels: heapless::Vec<u8, { sonolux_shared::MAX_PIXEL_BYTES }> =
             heapless::Vec::new();
-        pixels.resize(bytes_needed, 0).ok();
-        if encoding_grb {
-            for (i, px) in rgb.iter().enumerate() {
-                let off = i * 3;
-                pixels[off] = px[1];
-                pixels[off + 1] = px[0];
-                pixels[off + 2] = px[2];
-            }
-        } else {
-            for (i, px) in rgb.iter().enumerate() {
-                let off = i * 3;
-                pixels[off] = px[0];
-                pixels[off + 1] = px[1];
-                pixels[off + 2] = px[2];
-            }
+        pixels
+            .resize(bytes_needed, 0)
+            .map_err(|_| anyhow::anyhow!("failed to allocate pixel payload"))?;
+        for (i, px) in rgb.iter().enumerate() {
+            let off = i * 3;
+            pixels[off] = px[0];
+            pixels[off + 1] = px[1];
+            pixels[off + 2] = px[2];
         }
 
         let msg = SetPixels { frame_id, pixels };

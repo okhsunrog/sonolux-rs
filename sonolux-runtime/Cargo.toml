@@ -6,9 +6,9 @@ edition.workspace = true
 [dependencies]
 sonolux-shared = { workspace = true }
 smart_led_effects = { git = "https://github.com/okhsunrog/smart-led-effects-rs", rev = "92c9657", default-features = false }
-smart-leds-trait = { version = "0.3", default-features = false }
-rand_core = "0.9"
-embassy-time = "0.5"
+smart-leds-trait = { version = "0.3.2", default-features = false }
+rand_core = "0.9.3"
+embassy-time = "0.5.1"
 
 [features]
 default = ["std"]

@@ -32,12 +32,10 @@ pub fn discover_ledstrip(timeout: Duration) -> Option<IpAddr> {
                     // Daemon will auto-resolve; nothing to do here.
                 }
                 mdns_sd::ServiceEvent::ServiceResolved(info) => {
-                    for addr in info.get_addresses().iter().copied() {
-                        if let std::net::IpAddr::V4(ipv4) = addr {
-                            let ip = IpAddr::V4(ipv4);
-                            info!(%ip, instance = info.get_fullname(), "mDNS: discovered device");
-                            return Some(ip);
-                        }
+                    if let Some(ipv4) = info.get_addresses_v4().into_iter().next() {
+                        let ip = IpAddr::V4(ipv4);
+                        info!(%ip, instance = info.get_fullname(), "mDNS: discovered device");
+                        return Some(ip);
                     }
                 }
                 _ => {}
@@ -83,11 +81,9 @@ pub fn discover_ledstrip_all(timeout: Duration) -> Vec<(String, IpAddr)> {
                 }
                 mdns_sd::ServiceEvent::ServiceResolved(info) => {
                     let name = info.get_fullname().to_string();
-                    for addr in info.get_addresses().iter().copied() {
-                        if let std::net::IpAddr::V4(ipv4) = addr {
-                            let ip = IpAddr::V4(ipv4);
-                            set.insert((name.clone(), ip));
-                        }
+                    for ipv4 in info.get_addresses_v4() {
+                        let ip = IpAddr::V4(ipv4);
+                        set.insert((name.clone(), ip));
                     }
                 }
                 _ => {}

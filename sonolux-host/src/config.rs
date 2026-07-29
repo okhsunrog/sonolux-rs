@@ -1,6 +1,6 @@
 use std::fs;
 use std::net::IpAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -39,8 +39,6 @@ pub struct Led {
     pub n_pixels: u16,
     #[serde(default = "default_true")]
     pub gamma: bool,
-    #[serde(default)]
-    pub encoding_grb: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -71,6 +69,12 @@ pub struct DerivedConfig {
     pub frame_period: Duration,
     #[allow(dead_code)]
     pub max_led_fps: u32,
+}
+
+#[derive(Debug, Clone)]
+pub enum ConfigSource {
+    Confy,
+    File(PathBuf),
 }
 
 fn default_true() -> bool {
@@ -122,7 +126,6 @@ impl Default for Config {
             led: Led {
                 n_pixels: 60,
                 gamma: true,
-                encoding_grb: false,
             },
             audio: Audio {
                 mic_rate: 48000,
@@ -137,35 +140,55 @@ impl Default for Config {
 
 const APP_NAME: &str = "led-host";
 
-pub fn load_config(cli: &Cli) -> Result<(Config, DerivedConfig)> {
-    let cfg = if let Some(path) = &cli.config {
+pub fn load_config(cli: &Cli) -> Result<(Config, DerivedConfig, ConfigSource)> {
+    let (cfg, source) = if let Some(path) = &cli.config {
         // Load from specified file
         let txt =
             fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str::<Config>(&txt).with_context(|| format!("parsing {}", path.display()))?
+        let cfg = toml::from_str::<Config>(&txt)
+            .with_context(|| format!("parsing {}", path.display()))?;
+        (cfg, ConfigSource::File(path.clone()))
     } else {
         // Load from confy's default location (creates with defaults if missing)
-        confy::load(APP_NAME, None).context("loading config from default location")?
+        (
+            confy::load(APP_NAME, None).context("loading config from default location")?,
+            ConfigSource::Confy,
+        )
     };
 
     // Derived + validation
     let derived = derive(&cfg)?;
-    Ok((cfg, derived))
+    Ok((cfg, derived, source))
 }
 
-pub fn save_config(cfg: &Config) -> Result<()> {
-    confy::store(APP_NAME, None, cfg).context("saving config")?;
+pub fn save_config(cfg: &Config, source: &ConfigSource) -> Result<()> {
+    match source {
+        ConfigSource::Confy => {
+            confy::store(APP_NAME, None, cfg).context("saving config")?;
+        }
+        ConfigSource::File(path) => save_config_file(cfg, path)?,
+    }
     Ok(())
 }
 
-pub fn get_config_path() -> Option<PathBuf> {
-    confy::get_configuration_file_path(APP_NAME, None).ok()
+fn save_config_file(cfg: &Config, path: &Path) -> Result<()> {
+    let text = toml::to_string_pretty(cfg).context("serializing config")?;
+    fs::write(path, text).with_context(|| format!("writing {}", path.display()))
 }
 
 fn derive(cfg: &Config) -> Result<DerivedConfig> {
     // Validate config parameters
-    if cfg.led.n_pixels == 0 {
-        bail!("n_pixels must be > 0");
+    if cfg.led.n_pixels < 2 {
+        bail!("n_pixels must be >= 2");
+    }
+
+    let max_pixels = sonolux_shared::MAX_PIXEL_BYTES / 3;
+    if cfg.led.n_pixels as usize > max_pixels {
+        bail!(
+            "n_pixels ({}) exceeds the single-frame transport limit ({})",
+            cfg.led.n_pixels,
+            max_pixels
+        );
     }
 
     if cfg.audio.fps == 0 {
@@ -176,8 +199,24 @@ fn derive(cfg: &Config) -> Result<DerivedConfig> {
         bail!("mic_rate must be > 0");
     }
 
-    if cfg.dsp.n_fft_bins == 0 {
-        bail!("n_fft_bins must be > 0");
+    if cfg.audio.fps > cfg.audio.mic_rate {
+        bail!(
+            "fps ({}) cannot exceed mic_rate ({})",
+            cfg.audio.fps,
+            cfg.audio.mic_rate
+        );
+    }
+
+    if cfg.audio.rolling_history == 0 {
+        bail!("rolling_history must be >= 1");
+    }
+
+    if cfg.dsp.n_fft_bins < 2 {
+        bail!("n_fft_bins must be >= 2");
+    }
+
+    if !cfg.dsp.min_frequency.is_finite() || !cfg.dsp.max_frequency.is_finite() {
+        bail!("frequency limits must be finite");
     }
 
     if cfg.dsp.min_frequency >= cfg.dsp.max_frequency {
@@ -200,7 +239,7 @@ fn derive(cfg: &Config) -> Result<DerivedConfig> {
         );
     }
 
-    if cfg.audio.min_volume_threshold < 0.0 {
+    if !cfg.audio.min_volume_threshold.is_finite() || cfg.audio.min_volume_threshold < 0.0 {
         bail!("min_volume_threshold must be >= 0");
     }
 
@@ -222,4 +261,85 @@ fn derive(cfg: &Config) -> Result<DerivedConfig> {
         frame_period,
         max_led_fps,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_invalid(mut cfg: Config, update: impl FnOnce(&mut Config), expected: &str) {
+        update(&mut cfg);
+        let err = derive(&cfg).expect_err("configuration should be rejected");
+        assert!(
+            err.to_string().contains(expected),
+            "expected {expected:?} in {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_zero_sized_audio_and_dsp_parameters() {
+        assert_invalid(
+            Config::default(),
+            |cfg| cfg.audio.rolling_history = 0,
+            "rolling_history",
+        );
+        assert_invalid(
+            Config::default(),
+            |cfg| cfg.dsp.n_fft_bins = 1,
+            "n_fft_bins",
+        );
+        assert_invalid(
+            Config::default(),
+            |cfg| {
+                cfg.audio.mic_rate = 32;
+                cfg.audio.fps = 64;
+            },
+            "cannot exceed mic_rate",
+        );
+    }
+
+    #[test]
+    fn rejects_unsupported_pixel_counts() {
+        assert_invalid(Config::default(), |cfg| cfg.led.n_pixels = 1, ">= 2");
+        assert_invalid(
+            Config::default(),
+            |cfg| cfg.led.n_pixels = (sonolux_shared::MAX_PIXEL_BYTES / 3 + 1) as u16,
+            "transport limit",
+        );
+    }
+
+    #[test]
+    fn rejects_non_finite_dsp_values() {
+        assert_invalid(
+            Config::default(),
+            |cfg| cfg.dsp.min_frequency = f32::NAN,
+            "must be finite",
+        );
+        assert_invalid(
+            Config::default(),
+            |cfg| cfg.audio.min_volume_threshold = f32::INFINITY,
+            "min_volume_threshold",
+        );
+    }
+
+    #[test]
+    fn saves_back_to_the_explicit_config_path() {
+        let path = std::env::temp_dir().join(format!(
+            "sonolux-config-test-{}-{}.toml",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("system clock should be after Unix epoch")
+                .as_nanos()
+        ));
+        let mut cfg = Config::default();
+        cfg.device.ip = "203.0.113.7".parse().unwrap();
+
+        save_config(&cfg, &ConfigSource::File(path.clone())).expect("save explicit config");
+        let saved: Config =
+            toml::from_str(&fs::read_to_string(&path).expect("read saved config")).unwrap();
+        fs::remove_file(path).expect("remove test config");
+
+        assert_eq!(saved.device.ip, cfg.device.ip);
+    }
 }

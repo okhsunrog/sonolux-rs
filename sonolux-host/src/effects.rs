@@ -24,6 +24,17 @@ impl SpectrumState {
 }
 
 fn interpolate_into(src: &[f32], dst: &mut [f32]) {
+    if dst.is_empty() {
+        return;
+    }
+    if src.is_empty() {
+        dst.fill(0.0);
+        return;
+    }
+    if dst.len() == 1 {
+        dst[0] = src[0];
+        return;
+    }
     if src.len() == dst.len() {
         dst.copy_from_slice(src);
         return;
@@ -38,6 +49,19 @@ fn interpolate_into(src: &[f32], dst: &mut [f32]) {
         let i0 = x0 as usize;
         let i1 = x1 as usize;
         *d = src[i0] * (1.0 - t) + src[i1] * t;
+    }
+}
+
+fn set_mirrored(out: &mut [[u8; 3]], index: usize, color: [u8; 3]) {
+    let n_half = out.len() / 2;
+    if index >= n_half {
+        return;
+    }
+
+    out[n_half - 1 - index] = color;
+    out[n_half + (out.len() % 2) + index] = color;
+    if out.len() % 2 == 1 && index == 0 {
+        out[n_half] = color;
     }
 }
 
@@ -82,8 +106,7 @@ pub fn visualize_spectrum(state: &mut SpectrumState, mel: &[f32], out: &mut [[u8
         let ri = (r[i] * 255.0).clamp(0.0, 255.0) as u8;
         let gi = (state.temp_buf[i] * 255.0).clamp(0.0, 255.0) as u8;
         let bi = (b[i] * 255.0).clamp(0.0, 255.0) as u8;
-        out[n_half - 1 - i] = [ri, gi, bi];
-        out[n_half + i] = [ri, gi, bi];
+        set_mirrored(out, i, [ri, gi, bi]);
     }
 }
 
@@ -152,7 +175,7 @@ pub fn visualize_energy(state: &mut EnergyState, mel: &[f32], out: &mut [[u8; 3]
     const BLUR_SIDE: f32 = 0.27901;
     for c in 0..3 {
         state.blur_tmp.copy_from_slice(&state.p[c]);
-        for i in 1..(n_half - 1) {
+        for i in 1..n_half.saturating_sub(1) {
             state.blur_tmp[i] = BLUR_SIDE * state.p[c][i - 1]
                 + BLUR_CENTER * state.p[c][i]
                 + BLUR_SIDE * state.p[c][i + 1];
@@ -164,8 +187,7 @@ pub fn visualize_energy(state: &mut EnergyState, mel: &[f32], out: &mut [[u8; 3]
         let r = state.p[0][i].round().clamp(0.0, 255.0) as u8;
         let g = state.p[1][i].round().clamp(0.0, 255.0) as u8;
         let b = state.p[2][i].round().clamp(0.0, 255.0) as u8;
-        out[n_half - 1 - i] = [r, g, b];
-        out[n_half + i] = [r, g, b];
+        set_mirrored(out, i, [r, g, b]);
     }
 }
 
@@ -223,7 +245,7 @@ pub fn visualize_scroll(state: &mut ScrollState, mel: &[f32], out: &mut [[u8; 3]
         }
         // light blur (reuse buffer)
         state.blur_tmp.copy_from_slice(&state.p[c]);
-        for i in 1..(n_half - 1) {
+        for i in 1..n_half.saturating_sub(1) {
             state.blur_tmp[i] = BLUR_SIDE * state.p[c][i - 1]
                 + BLUR_CENTER * state.p[c][i]
                 + BLUR_SIDE * state.p[c][i + 1];
@@ -240,7 +262,26 @@ pub fn visualize_scroll(state: &mut ScrollState, mel: &[f32], out: &mut [[u8; 3]
         let rr = state.p[0][i].clamp(0.0, 255.0) as u8;
         let gg = state.p[1][i].clamp(0.0, 255.0) as u8;
         let bb = state.p[2][i].clamp(0.0, 255.0) as u8;
-        out[n_half - 1 - i] = [rr, gg, bb];
-        out[n_half + i] = [rr, gg, bb];
+        set_mirrored(out, i, [rr, gg, bb]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{interpolate_into, set_mirrored};
+
+    #[test]
+    fn interpolation_handles_single_destination_pixel() {
+        let mut dst = [0.0];
+        interpolate_into(&[0.25, 0.75], &mut dst);
+        assert_eq!(dst, [0.25]);
+    }
+
+    #[test]
+    fn odd_length_mirroring_updates_center_and_both_sides() {
+        let mut out = [[0, 0, 0]; 5];
+        set_mirrored(&mut out, 0, [1, 2, 3]);
+        set_mirrored(&mut out, 1, [4, 5, 6]);
+        assert_eq!(out, [[4, 5, 6], [1, 2, 3], [1, 2, 3], [1, 2, 3], [4, 5, 6]]);
     }
 }

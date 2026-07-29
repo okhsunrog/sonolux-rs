@@ -1,13 +1,15 @@
 use core::pin::pin;
 
-use bbq2::traits::coordination::cs::CsCoord;
 use defmt::{info, warn};
 use embassy_executor::Spawner;
 use embassy_net::{
     IpEndpoint, Ipv4Address, Stack,
     udp::{PacketMetadata, UdpSocket},
 };
-use ergot::interface_manager::profiles::direct_edge::embassy_net_udp_0_7::{
+use ergot::exports::bbqueue::traits::coordination::cs::CsCoord;
+use ergot::interface_manager::InterfaceState;
+use ergot::interface_manager::profiles::direct_edge::{EDGE_NODE_ID, EdgeFrameProcessor};
+use ergot::interface_manager::transports::embassy_net_udp::{
     RxTxWorker, UDP_OVER_ETH_ERGOT_FRAME_SIZE_MAX, UDP_OVER_ETH_ERGOT_PAYLOAD_SIZE_MAX,
 };
 use ergot::toolkits::embassy_net_v0_7 as kit;
@@ -74,27 +76,33 @@ pub async fn udp_task(stack: Stack<'static>, spawner: Spawner) {
     let scratch = SCRATCH_BUF.take();
 
     // Spawn the message handlers as separate tasks
-    if spawner.spawn(handle_pixels()).is_err() {
-        warn!("Failed to spawn handle_pixels task");
-    }
-    if spawner.spawn(handle_effects()).is_err() {
-        warn!("Failed to spawn handle_effects task");
-    }
-    if spawner.spawn(handle_solid_color()).is_err() {
-        warn!("Failed to spawn handle_solid_color task");
-    }
-    if spawner.spawn(handle_config()).is_err() {
-        warn!("Failed to spawn handle_config task");
-    }
-    if spawner.spawn(handle_stop()).is_err() {
-        warn!("Failed to spawn handle_stop task");
-    }
+    spawner.spawn(handle_pixels().expect("spawn pixels handler"));
+    spawner.spawn(handle_effects().expect("spawn effects handler"));
+    spawner.spawn(handle_solid_color().expect("spawn solid color handler"));
+    spawner.spawn(handle_config().expect("spawn config handler"));
+    spawner.spawn(handle_stop().expect("spawn stop handler"));
 
-    let mut rxtx = RxTxWorker::new_target(&STACK, socket, (), consumer, remote_endpoint);
+    let mut rxtx = RxTxWorker::new(
+        &STACK,
+        socket,
+        EdgeFrameProcessor::new(),
+        (),
+        consumer,
+        remote_endpoint,
+    );
 
     // Run the ergot worker
     loop {
-        if let Err(e) = rxtx.run(scratch).await {
+        if let Err(e) = rxtx
+            .run(
+                InterfaceState::Active {
+                    net_id: 1,
+                    node_id: EDGE_NODE_ID,
+                },
+                scratch,
+            )
+            .await
+        {
             warn!("Ergot RxTx error: {:?}", defmt::Debug2Format(&e));
             embassy_time::Timer::after(embassy_time::Duration::from_millis(100)).await;
         }
@@ -125,7 +133,9 @@ async fn handle_pixels() {
             continue;
         }
 
-        sender.send(LedCommand::SetPixels(pixel_data)).await;
+        sender
+            .send(LedCommand::SetPixels(alloc::boxed::Box::new(pixel_data)))
+            .await;
     }
 }
 

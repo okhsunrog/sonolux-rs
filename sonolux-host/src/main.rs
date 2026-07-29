@@ -11,7 +11,7 @@ use clap::Parser;
 use std::time::Instant;
 use tracing::{error, info};
 
-use crate::config::{Cli, DerivedConfig, load_config, save_config};
+use crate::config::{Cli, ConfigSource, DerivedConfig, load_config, save_config};
 use crate::dsp::pipeline::{DspParams, DspState};
 use crate::effects::{
     EnergyState, ScrollState, SpectrumState, visualize_energy, visualize_scroll, visualize_spectrum,
@@ -29,7 +29,8 @@ fn main() -> Result<()> {
 
     // Parse CLI and load config
     let cli = Cli::parse();
-    let (cfg, derived): (config::Config, DerivedConfig) = load_config(&cli)?;
+    let (cfg, derived, config_source): (config::Config, DerivedConfig, ConfigSource) =
+        load_config(&cli)?;
 
     info!(
         ip = %cfg.device.ip,
@@ -76,28 +77,25 @@ fn main() -> Result<()> {
     let derived_clone = derived;
     let dsp_params_clone = dsp_params.clone();
 
-    // Spawn processing thread only if we have audio
-    let _processing_handle = if audio_rx.is_some() {
-        Some(std::thread::spawn(move || {
-            if let Err(e) = run_processing_loop(
-                cfg_clone,
-                derived_clone,
-                dsp_params_clone,
-                active_effect,
-                audio_rx.unwrap(),
-                Some(gui_data_tx),
-                Some(gui_cmd_rx),
-                Some(gui_event_tx),
-            ) {
-                error!(?e, "Processing loop failed");
-            }
-        }))
-    } else {
-        None
-    };
+    // The control/network worker always runs. Audio is optional in control-only mode.
+    let _processing_handle = std::thread::spawn(move || {
+        if let Err(e) = run_processing_loop(
+            cfg_clone,
+            config_source,
+            derived_clone,
+            dsp_params_clone,
+            active_effect,
+            audio_rx,
+            Some(gui_data_tx),
+            Some(gui_cmd_rx),
+            Some(gui_event_tx),
+        ) {
+            error!(?e, "Processing loop failed");
+        }
+    });
 
     // Run GUI on main thread (required on Linux)
-    let _ = gui::run_gui(
+    gui::run_gui(
         gui::GuiChannels {
             data_rx: gui_data_rx,
             cmd_tx: gui_cmd_tx,
@@ -111,7 +109,8 @@ fn main() -> Result<()> {
             control_only: cli.control_only,
             cfg: &cfg,
         },
-    );
+    )
+    .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))?;
 
     Ok(())
 }
@@ -120,10 +119,11 @@ fn main() -> Result<()> {
 #[allow(clippy::too_many_arguments)]
 fn run_processing_loop(
     mut cfg: config::Config,
+    config_source: ConfigSource,
     derived: DerivedConfig,
     mut dsp_params: DspParams,
     initial_effect: gui::EffectType,
-    audio_rx: crossbeam_channel::Receiver<Vec<f32>>,
+    audio_rx: Option<crossbeam_channel::Receiver<Vec<f32>>>,
     gui_tx: Option<crossbeam_channel::Sender<gui::GuiFrame>>,
     gui_cmd_rx: Option<crossbeam_channel::Receiver<gui::GuiCommand>>,
     gui_event_tx: Option<crossbeam_channel::Sender<gui::GuiEvent>>,
@@ -147,6 +147,7 @@ fn run_processing_loop(
 
     let mut frame_id: u32 = 0;
     let mut rgb = vec![[0u8; 3]; cfg.led.n_pixels as usize];
+    let mut wire_rgb = rgb.clone();
 
     // Debug tracking for GUI
     let mut last_debug_log = Instant::now();
@@ -176,7 +177,7 @@ fn run_processing_loop(
                                 connected = true;
                                 cfg.device.ip = ip;
                                 cfg.device.port = port;
-                                if let Err(e) = save_config(&cfg) {
+                                if let Err(e) = save_config(&cfg, &config_source) {
                                     error!(?e, "Failed to save config");
                                 }
                                 send_event(&gui_event_tx, gui::GuiEvent::Connected);
@@ -286,15 +287,19 @@ fn run_processing_loop(
         // Only process audio and send pixels in Streaming mode when connected
         if !connected || host_mode != gui::HostMode::Streaming {
             // Drain audio buffer to prevent lag when switching back to streaming
-            while audio_rx.try_recv().is_ok() {}
+            if let Some(audio_rx) = &audio_rx {
+                while audio_rx.try_recv().is_ok() {}
+            }
             continue;
         }
 
         // Drain to latest audio chunk within the frame
         let mut latest: Option<Vec<f32>> = None;
-        while let Ok(chunk) = audio_rx.try_recv() {
-            audio_chunks_received += 1;
-            latest = Some(chunk);
+        if let Some(audio_rx) = &audio_rx {
+            while let Ok(chunk) = audio_rx.try_recv() {
+                audio_chunks_received += 1;
+                latest = Some(chunk);
+            }
         }
 
         // Periodic debug logging (every 5 seconds)
@@ -338,16 +343,39 @@ fn run_processing_loop(
             }
         }
 
-        // Apply gamma correction and send pixels (only in streaming mode)
-        if cfg.led.gamma {
-            sonolux_shared::gamma::apply_gamma_to_slice(&mut rgb);
-        }
+        prepare_wire_rgb(&rgb, &mut wire_rgb, cfg.led.gamma);
 
         if let Some(ref mut u) = udp
-            && let Err(err) = u.send_full(frame_id, &rgb, cfg.led.encoding_grb)
+            && let Err(err) = u.send_full(frame_id, &wire_rgb)
         {
             error!(?err, "udp send failed");
         }
         frame_id = frame_id.wrapping_add(1);
+    }
+}
+
+fn prepare_wire_rgb(linear: &[[u8; 3]], wire: &mut Vec<[u8; 3]>, gamma: bool) {
+    wire.clear();
+    wire.extend_from_slice(linear);
+    if gamma {
+        sonolux_shared::gamma::apply_gamma_to_slice(wire);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prepare_wire_rgb;
+
+    #[test]
+    fn gamma_conversion_does_not_mutate_or_compound_linear_frame() {
+        let linear = vec![[128, 64, 192]];
+        let mut wire = Vec::new();
+
+        prepare_wire_rgb(&linear, &mut wire, true);
+        assert_eq!(wire, [[64, 16, 145]]);
+        assert_eq!(linear, [[128, 64, 192]]);
+
+        prepare_wire_rgb(&linear, &mut wire, true);
+        assert_eq!(wire, [[64, 16, 145]]);
     }
 }

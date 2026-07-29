@@ -1,6 +1,6 @@
 use defmt::info;
 use embassy_time::{Duration, Timer};
-use ws2812_async::{Rgb, Ws2812};
+use ws2812_async::{Grb, Ws2812};
 
 use crate::{LED_COMMAND_CHANNEL, LedCommand, MAX_PIXELS};
 
@@ -36,7 +36,8 @@ pub async fn led_task(
         .into_async();
 
     const NBUF: usize = 12 * MAX_PIXELS;
-    let ws: Ws2812<_, Rgb, NBUF> = Ws2812::new(spi_bus);
+    // The network protocol uses semantic RGB; WS2812 strips expect GRB on the wire.
+    let ws: Ws2812<_, Grb, NBUF> = Ws2812::new(spi_bus);
 
     // Create hardware RNG
     let rng = esp_hal::rng::Rng::new();

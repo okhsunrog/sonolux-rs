@@ -1,5 +1,9 @@
 #![no_std]
 
+extern crate alloc;
+
+use alloc::boxed::Box;
+
 // Exported helper for allocating 'static storage at runtime using StaticCell.
 // Useful for Embassy socket buffers and resources.
 #[macro_export]
@@ -22,7 +26,7 @@ pub const MAX_PIXELS: usize = 512;
 #[derive(Clone)]
 pub enum LedCommand {
     /// Set raw pixel data (streaming mode)
-    SetPixels(heapless::Vec<u8, { MAX_PIXELS * 3 }>),
+    SetPixels(Box<heapless::Vec<u8, { MAX_PIXELS * 3 }>>),
     /// Set a built-in effect
     SetEffect(sonolux_shared::Effect),
     /// Set solid color for all pixels

@@ -250,7 +250,7 @@ impl DspState {
 
         // Apply 3-tap smoothing to find smoothed maximum (use pre-allocated buffer)
         self.smoothed_buf.copy_from_slice(&self.mel_buf);
-        for i in 1..(self.mel_buf.len() - 1) {
+        for i in 1..self.mel_buf.len().saturating_sub(1) {
             self.smoothed_buf[i] = SIDE_WEIGHT * self.mel_buf[i - 1]
                 + CENTER_WEIGHT * self.mel_buf[i]
                 + SIDE_WEIGHT * self.mel_buf[i + 1];

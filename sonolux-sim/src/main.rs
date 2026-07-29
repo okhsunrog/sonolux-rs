@@ -9,10 +9,9 @@ use rand::SeedableRng;
 use tokio::net::UdpSocket;
 use tracing::{error, info};
 
-use ergot::interface_manager::profiles::direct_edge::tokio_udp::InterfaceKind;
 use ergot::interface_manager::utils::std::StdQueue;
 use ergot::toolkits::tokio_udp::{
-    EdgeStack, new_std_queue, new_target_stack, register_edge_interface,
+    EdgeStack, new_std_queue, new_target_stack, register_edge_target_interface,
 };
 
 use sonolux_runtime::LedController;
@@ -106,7 +105,7 @@ async fn run_led_controller(strip: EguiStrip) -> Result<()> {
     info!("Listening on UDP port {}", LED_PORT);
 
     // Register ergot interface
-    register_edge_interface(&stack, socket, &queue, InterfaceKind::Target)
+    register_edge_target_interface(&stack, socket, &queue, None, None)
         .await
         .map_err(|e| anyhow::anyhow!("failed to register ergot interface: {:?}", e))?;
 
@@ -243,11 +242,11 @@ impl SimulatorApp {
 }
 
 impl eframe::App for SimulatorApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // Request continuous repaint
-        ctx.request_repaint();
+        root_ui.ctx().request_repaint();
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().show(root_ui, |ui| {
             ui.heading("LED Strip Simulator");
             ui.label(format!("Listening on UDP port {}", LED_PORT));
             ui.separator();

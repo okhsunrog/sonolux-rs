@@ -17,10 +17,10 @@ pub fn list_input_devices() -> Result<()> {
 
         if let Ok(devices) = host.input_devices() {
             for (i, device) in devices.enumerate() {
-                let name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+                let name = device.to_string();
                 let is_default = host
                     .default_input_device()
-                    .and_then(|d| d.name().ok())
+                    .map(|d| d.to_string())
                     .map(|default_name| default_name == name)
                     .unwrap_or(false);
 
@@ -66,10 +66,10 @@ pub fn find_device_by_name(name_pattern: &str) -> Result<Option<cpal::Device>> {
 
         if let Ok(devices) = host.input_devices() {
             for device in devices {
-                if let Ok(device_name) = device.name()
-                    && device_name
-                        .to_lowercase()
-                        .contains(&name_pattern.to_lowercase())
+                let device_name = device.to_string();
+                if device_name
+                    .to_lowercase()
+                    .contains(&name_pattern.to_lowercase())
                 {
                     info!(
                         "[audio] Found device '{}' in {:?} backend",
@@ -101,9 +101,7 @@ pub fn start_input_stream(
             // Try to get default input device
             match host.default_input_device() {
                 Some(d) => {
-                    if let Ok(name) = d.name() {
-                        info!("[audio] Using default input device: {}", name);
-                    }
+                    info!("[audio] Using default input device: {}", d);
                     d
                 }
                 None => {
@@ -113,7 +111,7 @@ pub fn start_input_stream(
                         let mut found_any = false;
                         for (i, device) in devices.enumerate() {
                             found_any = true;
-                            let name = device.name().unwrap_or_else(|_| "Unknown".to_string());
+                            let name = device.to_string();
                             info!("[audio]   {}: {}", i, name);
                         }
                         if !found_any {
@@ -130,9 +128,7 @@ pub fn start_input_stream(
     };
 
     // Log device info for debugging
-    if let Ok(name) = device.name() {
-        info!("[audio] Device: {}", name);
-    }
+    info!("[audio] Device: {}", device);
 
     let mut chosen_cfg: Option<cpal::SupportedStreamConfig> = None;
     let supported_configs: Vec<_> = device
@@ -146,11 +142,11 @@ pub fn start_input_stream(
     let preferred_channels = 2;
 
     for cfg_range in supported_configs.iter() {
-        if cfg_range.min_sample_rate().0 <= sr
-            && cfg_range.max_sample_rate().0 >= sr
+        if cfg_range.min_sample_rate() <= sr
+            && cfg_range.max_sample_rate() >= sr
             && cfg_range.channels() == preferred_channels
         {
-            chosen_cfg = Some((*cfg_range).with_sample_rate(cpal::SampleRate(sr)));
+            chosen_cfg = Some((*cfg_range).with_sample_rate(sr));
             break;
         }
     }
@@ -158,8 +154,8 @@ pub fn start_input_stream(
     // If no stereo config found, try any config
     if chosen_cfg.is_none() {
         for cfg_range in supported_configs {
-            if cfg_range.min_sample_rate().0 <= sr && cfg_range.max_sample_rate().0 >= sr {
-                chosen_cfg = Some(cfg_range.with_sample_rate(cpal::SampleRate(sr)));
+            if cfg_range.min_sample_rate() <= sr && cfg_range.max_sample_rate() >= sr {
+                chosen_cfg = Some(cfg_range.with_sample_rate(sr));
                 break;
             }
         }
@@ -194,7 +190,7 @@ pub fn start_input_stream(
 
     info!(
         channels = supported_cfg.channels(),
-        rate = supported_cfg.sample_rate().0,
+        rate = supported_cfg.sample_rate(),
         ?sample_format,
         "[audio] Stream config"
     );
@@ -208,7 +204,7 @@ pub fn start_input_stream(
         };
 
         // Filter out buffer size change messages (normal for JACK/PipeWire)
-        let err_fn = |err: cpal::StreamError| {
+        let err_fn = |err: cpal::Error| {
             let err_msg = format!("{}", err);
             if !err_msg.contains("buffer size changed") {
                 warn!("[audio] Stream error: {}", err);
@@ -255,13 +251,13 @@ fn build_stream_i16(
     config: &cpal::StreamConfig,
     frames_per_buffer: usize,
     tx: crossbeam_channel::Sender<Vec<f32>>,
-    err_fn: impl Fn(cpal::StreamError) + Send + 'static,
+    err_fn: impl Fn(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     // carry accumulates mono samples across callbacks to assemble exact frames
     let mut carry = Vec::<f32>::with_capacity(frames_per_buffer * 2);
     let channels = config.channels as usize;
     let stream = device.build_input_stream(
-        config,
+        *config,
         move |data: &[i16], _| {
             for frame in data.chunks_exact(channels) {
                 let acc: f32 = frame
@@ -289,12 +285,12 @@ fn build_stream_u16(
     config: &cpal::StreamConfig,
     frames_per_buffer: usize,
     tx: crossbeam_channel::Sender<Vec<f32>>,
-    err_fn: impl Fn(cpal::StreamError) + Send + 'static,
+    err_fn: impl Fn(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     let mut carry = Vec::<f32>::with_capacity(frames_per_buffer * 2);
     let channels = config.channels as usize;
     let stream = device.build_input_stream(
-        config,
+        *config,
         move |data: &[u16], _| {
             for frame in data.chunks_exact(channels) {
                 let acc: f32 = frame
@@ -322,12 +318,12 @@ fn build_stream_f32(
     config: &cpal::StreamConfig,
     frames_per_buffer: usize,
     tx: crossbeam_channel::Sender<Vec<f32>>,
-    err_fn: impl Fn(cpal::StreamError) + Send + 'static,
+    err_fn: impl Fn(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     let mut carry = Vec::<f32>::with_capacity(frames_per_buffer * 2);
     let channels = config.channels as usize;
     let stream = device.build_input_stream(
-        config,
+        *config,
         move |data: &[f32], _| {
             for frame in data.chunks_exact(channels) {
                 let acc: f32 = frame
@@ -355,12 +351,12 @@ fn build_stream_u8(
     config: &cpal::StreamConfig,
     frames_per_buffer: usize,
     tx: crossbeam_channel::Sender<Vec<f32>>,
-    err_fn: impl Fn(cpal::StreamError) + Send + 'static,
+    err_fn: impl Fn(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     let mut carry = Vec::<f32>::with_capacity(frames_per_buffer * 2);
     let channels = config.channels as usize;
     let stream = device.build_input_stream(
-        config,
+        *config,
         move |data: &[u8], _| {
             for frame in data.chunks_exact(channels) {
                 let acc: f32 = frame
@@ -388,12 +384,12 @@ fn build_stream_i8(
     config: &cpal::StreamConfig,
     frames_per_buffer: usize,
     tx: crossbeam_channel::Sender<Vec<f32>>,
-    err_fn: impl Fn(cpal::StreamError) + Send + 'static,
+    err_fn: impl Fn(cpal::Error) + Send + 'static,
 ) -> Result<cpal::Stream> {
     let mut carry = Vec::<f32>::with_capacity(frames_per_buffer * 2);
     let channels = config.channels as usize;
     let stream = device.build_input_stream(
-        config,
+        *config,
         move |data: &[i8], _| {
             for frame in data.chunks_exact(channels) {
                 let acc: f32 = frame
