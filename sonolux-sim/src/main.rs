@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use eframe::egui;
-use rand::SeedableRng;
 use tokio::net::UdpSocket;
 use tracing::{error, info};
 
@@ -87,7 +86,7 @@ struct SharedState {
 
 async fn run_led_controller(strip: EguiStrip) -> Result<()> {
     // Create RNG for effects
-    let rng = rand::rngs::SmallRng::from_os_rng();
+    let rng = rand::make_rng::<rand::rngs::SmallRng>();
 
     // Create LED controller
     let controller = LedController::new(strip, rng);
@@ -161,7 +160,7 @@ async fn handle_pixels(stack: EdgeStack, state: Arc<Mutex<SharedState>>) {
         }
 
         let mut guard = state.lock().unwrap();
-        guard.controller.set_pixels(&pixels.pixels);
+        let _ = guard.controller.set_pixels(&pixels.pixels);
     }
 }
 

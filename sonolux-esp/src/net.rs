@@ -1,19 +1,20 @@
-use alloc::string::String;
 use defmt::{info, warn};
 use embassy_net::Runner;
 use embassy_time::{Duration, Timer};
 
 #[embassy_executor::task]
 pub async fn connection(mut controller: esp_radio::wifi::WifiController<'static>) {
-    use esp_radio::wifi::{Config, sta::StationConfig};
+    use esp_radio::wifi::{AuthenticationMethodConfig, Config, sta::StationConfig};
 
     info!("start connection task");
     let ssid = option_env!("SSID").unwrap_or("");
     let password = option_env!("PASSWORD").unwrap_or("");
     let config = Config::Station(
         StationConfig::default()
-            .with_ssid(ssid)
-            .with_password(String::from(password)),
+            .with_ssid(ssid.try_into().expect("SSID must fit 32 bytes"))
+            .with_authentication(AuthenticationMethodConfig::Wpa2Personal(
+                password.try_into().expect("invalid password length"),
+            )),
     );
 
     loop {

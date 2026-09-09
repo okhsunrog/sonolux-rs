@@ -1,18 +1,21 @@
 use core::pin::pin;
 
+use bbqueue::{
+    BBQueue,
+    traits::{notifier::maitake::MaiNotSpsc, storage::Inline},
+};
 use defmt::{info, warn};
 use embassy_executor::Spawner;
 use embassy_net::{
-    IpEndpoint, Ipv4Address, Stack,
+    Stack,
     udp::{PacketMetadata, UdpSocket},
 };
 use ergot::exports::bbqueue::traits::coordination::cs::CsCoord;
 use ergot::interface_manager::InterfaceState;
+use ergot::interface_manager::profiles::direct_edge::DirectEdge;
 use ergot::interface_manager::profiles::direct_edge::{EDGE_NODE_ID, EdgeFrameProcessor};
-use ergot::interface_manager::transports::embassy_net_udp::{
-    RxTxWorker, UDP_OVER_ETH_ERGOT_FRAME_SIZE_MAX, UDP_OVER_ETH_ERGOT_PAYLOAD_SIZE_MAX,
-};
-use ergot::toolkits::embassy_net_v0_7 as kit;
+use ergot::interface_manager::utils::framed_stream::Sink;
+use ergot::interface_manager::{FrameProcessor, Interface, Profile};
 use mutex::raw_impls::cs::CriticalSectionRawMutex;
 use static_cell::ConstStaticCell;
 
@@ -24,33 +27,25 @@ use crate::{LED_COMMAND_CHANNEL, LedCommand, MAX_PIXELS};
 
 const OUT_QUEUE_SIZE: usize = 4096;
 
-type ErgotStack = kit::EdgeStack<&'static Queue, CriticalSectionRawMutex>;
-type Queue = kit::Queue<OUT_QUEUE_SIZE, CsCoord>;
-
-/// Statically store our netstack
-static STACK: ErgotStack = kit::new_target_stack(
+type Queue = BBQueue<Inline<OUT_QUEUE_SIZE>, CsCoord, MaiNotSpsc>;
+struct DatagramInterface;
+impl Interface for DatagramInterface {
+    type Sink = Sink<&'static Queue>;
+}
+type ErgotStack = ergot::NetStack<CriticalSectionRawMutex, DirectEdge<DatagramInterface>>;
+const FRAME_SIZE: usize = 1472;
+static STACK: ErgotStack = ergot::NetStack::new_with_profile(DirectEdge::new_target(Sink::new(
     OUTQ.framed_producer(),
-    UDP_OVER_ETH_ERGOT_FRAME_SIZE_MAX as u16,
-);
-/// Statically store our outgoing packet buffer
-static OUTQ: Queue = kit::Queue::new();
-/// Statically store receive buffers
-static SCRATCH_BUF: ConstStaticCell<[u8; UDP_OVER_ETH_ERGOT_PAYLOAD_SIZE_MAX]> =
-    ConstStaticCell::new([0u8; UDP_OVER_ETH_ERGOT_PAYLOAD_SIZE_MAX]);
+    FRAME_SIZE as u16,
+)));
+static OUTQ: Queue = Queue::new();
+static SCRATCH_BUF: ConstStaticCell<[u8; FRAME_SIZE]> = ConstStaticCell::new([0; FRAME_SIZE]);
 
 /// UDP port for LED strip communication
 const LED_PORT: u16 = 7777;
 
 #[embassy_executor::task]
 pub async fn udp_task(stack: Stack<'static>, spawner: Spawner) {
-    // Wait for IP config
-    let local_addr = loop {
-        if let Some(cfg) = stack.config_v4() {
-            break cfg.address.address();
-        }
-        embassy_time::Timer::after(embassy_time::Duration::from_millis(100)).await;
-    };
-
     // Bind UDP socket
     let rx_meta = crate::mk_static!([PacketMetadata; 4], [PacketMetadata::EMPTY; 4]);
     let rx_buf = crate::mk_static!([u8; 4096], [0u8; 4096]);
@@ -59,19 +54,14 @@ pub async fn udp_task(stack: Stack<'static>, spawner: Spawner) {
 
     let mut socket = UdpSocket::new(stack, rx_meta, rx_buf, tx_meta, tx_buf);
 
-    let local_endpoint = IpEndpoint::new(local_addr.into(), LED_PORT);
+    let local_endpoint = LED_PORT;
     socket
         .bind(local_endpoint)
         .expect("failed to bind UDP socket");
 
     info!("Ergot UDP listening on port {}", LED_PORT);
 
-    // For now, we don't know the remote endpoint until we receive a packet.
-    // We'll use a broadcast/any endpoint and update it when we receive data.
-    // The RxTxWorker expects a remote endpoint for sending responses.
-    // Since we're primarily receiving, we'll use a placeholder.
-    let remote_endpoint = IpEndpoint::new(Ipv4Address::new(255, 255, 255, 255).into(), LED_PORT);
-
+    let mut peer = None;
     let consumer = OUTQ.framed_consumer();
     let scratch = SCRATCH_BUF.take();
 
@@ -82,29 +72,36 @@ pub async fn udp_task(stack: Stack<'static>, spawner: Spawner) {
     spawner.spawn(handle_config().expect("spawn config handler"));
     spawner.spawn(handle_stop().expect("spawn stop handler"));
 
-    let mut rxtx = RxTxWorker::new(
-        &STACK,
-        socket,
-        EdgeFrameProcessor::new(),
-        (),
-        consumer,
-        remote_endpoint,
-    );
-
-    // Run the ergot worker
-    loop {
-        if let Err(e) = rxtx
-            .run(
+    STACK
+        .manage_profile(|p| {
+            p.set_interface_state(
+                (),
                 InterfaceState::Active {
-                    net_id: 1,
+                    net_id: 0,
                     node_id: EDGE_NODE_ID,
                 },
-                scratch,
             )
-            .await
-        {
-            warn!("Ergot RxTx error: {:?}", defmt::Debug2Format(&e));
-            embassy_time::Timer::after(embassy_time::Duration::from_millis(100)).await;
+        })
+        .expect("activate interface");
+    let mut processor = EdgeFrameProcessor::new();
+    loop {
+        use embassy_futures::select::{Either, select};
+        match select(socket.recv_from(scratch), consumer.wait_read()).await {
+            Either::First(Ok((n, metadata))) => {
+                peer = Some(metadata.endpoint);
+                processor.process_frame(&scratch[..n], &&STACK, ());
+            }
+            Either::First(Err(error)) => {
+                warn!("UDP receive error: {:?}", defmt::Debug2Format(&error))
+            }
+            Either::Second(frame) => {
+                if let Some(peer) = peer
+                    && let Err(error) = socket.send_to(&frame, peer).await
+                {
+                    warn!("UDP send error: {:?}", defmt::Debug2Format(&error));
+                }
+                frame.release();
+            }
         }
     }
 }

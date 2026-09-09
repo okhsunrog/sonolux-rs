@@ -9,20 +9,14 @@ name = "sonolux-esp"
 path = "./src/bin/main.rs"
 
 [dependencies]
-esp-hal = { version = "=1.1.0", features = ["defmt", "esp32c3", "unstable"] }
+esp-hal = { version = "1.2.0", features = ["defmt", "esp32c3", "unstable"], git = "https://github.com/esp-rs/esp-hal", rev = "a56d1113c4b013789b812fffe5622d3f0e3dad49" }
 
-esp-rtos = { version = "0.3.0", features = [
-  "defmt",
-  "embassy",
-  "esp-alloc",
-  "esp-radio",
-  "esp32c3",
-] }
+esp-rtos = { version = "0.4.0", features = ["defmt", "embassy", "esp-alloc", "esp-radio", "esp32c3"], git = "https://github.com/esp-rs/esp-hal", rev = "a56d1113c4b013789b812fffe5622d3f0e3dad49" }
 
 defmt                  = "1.1.1"
-esp-bootloader-esp-idf = { version = "0.5.0", features = ["defmt", "esp32c3"] }
+esp-bootloader-esp-idf = { version = "0.6.0", features = ["defmt", "esp32c3"], git = "https://github.com/esp-rs/esp-hal", rev = "a56d1113c4b013789b812fffe5622d3f0e3dad49" }
 
-embassy-net = { version = "0.7.1", features = [
+embassy-net = { version = "0.9.1", features = [
   "defmt",
   "dhcpv4",
   "medium-ethernet",
@@ -31,54 +25,27 @@ embassy-net = { version = "0.7.1", features = [
   "udp",
   "dns",
 ] }
-embedded-io = { version = "0.7.1", features = ["defmt"] }
-embedded-io-async = { version = "0.7.0", features = ["defmt"] }
-esp-alloc = { version = "0.10.0", features = ["defmt"] }
+esp-alloc = { version = "0.11.0", features = ["defmt"], git = "https://github.com/esp-rs/esp-hal", rev = "a56d1113c4b013789b812fffe5622d3f0e3dad49" }
 panic-rtt-target = { version = "0.2.0", features = ["defmt"] }
 rtt-target = { version = "0.6.2", features = ["defmt"] }
 # for more networking protocol support see https://crates.io/crates/edge-net
 embassy-executor = { version = "0.10.0", features = ["defmt"] }
 embassy-time = { version = "0.5.1", features = ["defmt"] }
-esp-radio = { version = "1.0.0-beta.0", features = [
-  "defmt",
-  "esp-alloc",
-  "esp32c3",
-  "unstable",
-  "wifi",
-] }
-smoltcp = { version = "0.12.0", default-features = false, features = [
-  "defmt",
-  "medium-ethernet",
-  "multicast",
-  "proto-dhcpv4",
-  "proto-dns",
-  "proto-ipv4",
-  "socket-dns",
-  "socket-icmp",
-  "socket-raw",
-  "socket-tcp",
-  "socket-udp",
-  "socket-mdns",
-] }
+esp-radio = { version = "1.0.0-beta.0", features = ["defmt", "esp-alloc", "esp32c3", "unstable", "wifi"], git = "https://github.com/esp-rs/esp-hal", rev = "a56d1113c4b013789b812fffe5622d3f0e3dad49" }
 
 critical-section = "1.2.0"
 static_cell      = "2.1.1"
-ws2812-async = "0.4.0"
-smart-leds = "0.4.0"
-smart_led_effects = { git = "https://github.com/okhsunrog/smart-led-effects-rs", rev = "92c9657", default-features = false }
 embassy-sync = { version = "0.8.0", features = ["defmt"] }
 embassy-futures = "0.1.2"
 postcard = { version = "1.1.3", default-features = false }
 heapless = { version = "0.9.3", features = ["serde"] }
 serde = { version = "1.0.229", default-features = false }
-
-ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", default-features = false, features = ["embassy-net-v0_7", "defmt-v1"] }
 bbqueue = { version = "0.7.0", default-features = false, features = ["critical-section", "maitake-sync-0_3"] }
-maitake-sync = { version = "0.3.0", default-features = false }
 mutex = { version = "1.0.2", features = ["impl-critical-section"] }
 
 sonolux-shared = { path = "../sonolux-shared", features = ["defmt"] }
 sonolux-runtime = { path = "../sonolux-runtime", default-features = false, features = ["defmt"] }
+ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", version = "0.12.0", default-features = false, features = ["defmt-v1"] }
 
 [profile.dev]
 # Rust debug is too slow.

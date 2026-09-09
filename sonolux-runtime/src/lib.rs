@@ -2,9 +2,11 @@
 
 mod controller;
 mod effect_runner;
+mod spi;
 
-pub use controller::LedController;
+pub use controller::{LedController, PixelError};
 pub use effect_runner::EffectRunner;
+pub use spi::ws2812;
 
 // Re-export commonly used types
 pub use smart_leds_trait::{RGB8, SmartLedsWriteAsync};

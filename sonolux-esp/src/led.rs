@@ -1,6 +1,5 @@
 use defmt::info;
 use embassy_time::{Duration, Timer};
-use ws2812_async::{Grb, Ws2812};
 
 use crate::{LED_COMMAND_CHANNEL, LedCommand, MAX_PIXELS};
 
@@ -27,17 +26,25 @@ pub async fn led_task(
     .with_dma(dma_ch0);
 
     // Allocate DMA buffers
-    let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) = esp_hal::dma_buffers!(4096);
-    let dma_rx_buf = esp_hal::dma::DmaRxBuf::new(rx_descriptors, rx_buffer).unwrap();
-    let dma_tx_buf = esp_hal::dma::DmaTxBuf::new(tx_descriptors, tx_buffer).unwrap();
+    let (rx_buffer, rx_descriptors, tx_buffer, tx_descriptors) =
+        esp_hal::dma_buffers!(0, 12 * MAX_PIXELS);
+    let dma_rx_buf = esp_hal::dma::DmaRxBuf::new(
+        esp_hal::dma::aligned::DmaAlignedMut::new(rx_descriptors).unwrap(),
+        esp_hal::dma::aligned::DmaAlignedMut::new(rx_buffer).unwrap(),
+    )
+    .unwrap();
+    let dma_tx_buf = esp_hal::dma::DmaTxBuf::new(
+        esp_hal::dma::aligned::DmaAlignedMut::new(tx_descriptors).unwrap(),
+        esp_hal::dma::aligned::DmaAlignedMut::new(tx_buffer).unwrap(),
+    )
+    .unwrap();
 
     let spi_bus = spi_blocking
         .with_buffers(dma_rx_buf, dma_tx_buf)
         .into_async();
 
-    const NBUF: usize = 12 * MAX_PIXELS;
     // The network protocol uses semantic RGB; WS2812 strips expect GRB on the wire.
-    let ws: Ws2812<_, Grb, NBUF> = Ws2812::new(spi_bus);
+    let ws = sonolux_runtime::ws2812::<_, MAX_PIXELS>(spi_bus);
 
     // Create hardware RNG
     let rng = esp_hal::rng::Rng::new();
@@ -54,7 +61,7 @@ pub async fn led_task(
         while let Ok(cmd) = receiver.try_receive() {
             match cmd {
                 LedCommand::SetPixels(pixels) => {
-                    controller.set_pixels(&pixels);
+                    let _ = controller.set_pixels(&pixels);
                 }
                 LedCommand::SetEffect(effect) => {
                     info!("Setting effect: {:?}", effect);

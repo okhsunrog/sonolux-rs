@@ -105,7 +105,7 @@ topic!(FrameAckTopic, FrameAck, "led/ack");
 // Supporting types
 // ============================================================================
 
-#[derive(Debug, Copy, Clone, Serialize, Deserialize, Schema)]
+#[derive(Debug, Copy, Clone, Serialize, Deserialize, Schema, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Effect {
     /// Rainbow cycle effect
