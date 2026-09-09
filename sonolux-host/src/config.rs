@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 /// Simple LED strip control application with GUI
 #[derive(Parser, Debug)]
 pub struct Cli {
+    /// Audio backend (Linux: pipewire preferred, alsa fallback)
     #[arg(long)]
     pub audio_backend: Option<String>,
+    /// Unique input name substring or #index from --list-audio-devices
     #[arg(long)]
     pub audio_device: Option<String>,
     #[arg(long)]

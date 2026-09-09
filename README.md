@@ -5,7 +5,7 @@ and a desktop simulator. Rust 2024 throughout.
 
 ## Desktop
 
-Use current stable Rust. Linux builds need ALSA, JACK, udev, xkbcommon and
+Use current stable Rust. Linux builds need ALSA, PipeWire, libclang, udev, xkbcommon and
 Wayland development packages (the CI workflow lists Ubuntu package names).
 
 ```sh
@@ -25,17 +25,26 @@ For audio, omit `--control-only`. Select capture explicitly when needed:
 
 ```sh
 cargo run --locked -p sonolux-host -- --list-audio-devices
-cargo run --locked -p sonolux-host -- --audio-backend jack --audio-device 'input name'
+cargo run --locked -p sonolux-host -- --audio-backend pipewire --audio-device 'input name'
 cargo run --locked -p sonolux-host -- --audio-backend alsa
 ```
 
 Names are case-insensitive substrings and must match one input within a backend.
 For duplicate names, use an index from the device list, for example
 `--audio-backend alsa --audio-device '#3'`. Indices apply within that backend.
-Without a backend override, JACK is tried first, followed by other available
+Without a backend override, native PipeWire is tried first, followed by other available
 backends if selecting, opening or playing the stream fails. The configured
-sample rate must be supported; there is no implicit resampling. Runtime capture
+sample rate must be supported by the backend; Sonolux does not resample PCM
+itself, while PipeWire can convert from its graph format. Runtime capture
 errors are shown in the GUI; restart capture after repairing the input device.
+JACK is not enabled; ALSA remains available as a fallback and a CPAL build dependency.
+Run from your desktop user session so PipeWire can find its socket through
+`XDG_RUNTIME_DIR` (normally `/run/user/$(id -u)`). Selecting `--audio-backend pipewire`
+requires native PipeWire and disables fallback, which is useful for diagnostics.
+PipeWire lists both recording sources and playback sinks as inputs: selecting a
+sink captures the sound played to it (its monitor). Prefer a unique device name
+when selecting a sink, since sources and sinks can have the same description.
+Capture prefers stereo `f32` when offered by the backend.
 
 The configuration path is logged at startup. Without `--config`, it is resolved
 by confy under the existing application name `led-host` (typically
@@ -135,6 +144,23 @@ CI builds both workspaces and runs desktop regression tests. Tests cover SPI
 bytes, effect timing/length, DSP validation and silence, PCM loss, state ordering,
 UDP handshake/reconnect, lost acknowledgements, delayed frames after Stop and the
 maximum serialized frame. CI does not flash a device or prove hardware timing.
+
+Opt-in tests from a running desktop PipeWire/WirePlumber session:
+
+```sh
+# Capture the real default input; print sample count, RMS and peak (no recording saved).
+cargo test --locked -p sonolux-host --lib opens_real_input_and_receives_pcm -- --ignored --nocapture
+# Requires pw-loopback; creates temporary isolated sink/source nodes and removes them on exit.
+cargo test --locked -p sonolux-host --test pipewire_audio -- --ignored --nocapture
+```
+
+The second test sends three known tones and silence through the live native
+PipeWire graph, then captures both a source and a sink monitor through the
+production audio adapter. It checks stereo downmix amplitude, PCM continuity,
+FFT/mel peak locations, and Spectrum/Energy/Scroll output, including changes
+between frequencies and black frames on silence. It does not play tones through
+physical speakers or change default devices. These tests are ignored in normal
+CI because they need a running audio session.
 
 Registry dependencies and both lockfiles were updated, including major releases.
 The ESP family is pinned together at upstream revision

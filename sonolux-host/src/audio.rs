@@ -85,9 +85,9 @@ pub fn start_input_stream(
     device_name: Option<&str>,
 ) -> Result<cpal::Stream> {
     let mut ids = cpal::available_hosts();
-    // Prefer JACK on Linux, but try ALSA if creating or playing a stream fails.
+    // Prefer native PipeWire, retaining ALSA as a fallback on Linux.
     ids.sort_by_key(|id| {
-        if format!("{id:?}").eq_ignore_ascii_case("jack") {
+        if format!("{id:?}").eq_ignore_ascii_case("pipewire") {
             0
         } else {
             1
@@ -133,7 +133,15 @@ pub fn start_input_stream(
                         && c.max_sample_rate() >= cfg.audio.mic_rate
                 })
                 .collect();
-            configs.sort_by_key(|c| c.channels() != 2);
+            // PipeWire advertises integer formats before float. Prefer f32 for
+            // DSP instead of selecting lossy 8-bit PCM just by enumeration order.
+            configs.sort_by_key(|c| {
+                (
+                    c.channels() != 2,
+                    c.sample_format() != cpal::SampleFormat::F32,
+                    c.sample_format() != cpal::SampleFormat::F64,
+                )
+            });
             for range in configs {
                 let supported = range.with_sample_rate(cfg.audio.mic_rate);
                 let config = cpal::StreamConfig {
@@ -160,7 +168,7 @@ pub fn start_input_stream(
                 }) {
                     Ok(stream) => {
                         buffer.failed.store(false, Ordering::Release);
-                        tracing::info!(?id,%device,"Audio input started");
+                        tracing::info!(?id,%device, rate = supported.sample_rate(), channels = supported.channels(), format = ?supported.sample_format(), "Audio input started");
                         return Ok(stream);
                     }
                     Err(e) => errors.push(format!("{id:?}/{device}: {e}")),
@@ -237,6 +245,7 @@ mod capture_check {
     #[test]
     #[ignore = "requires a live local audio backend"]
     fn opens_real_input_and_receives_pcm() {
+        let _ = tracing_subscriber::fmt().with_env_filter("info").try_init();
         let cfg = crate::config::Config::default();
         let derived = crate::config::derive(&cfg).unwrap();
         let buffer = super::AudioBuffer::new(cfg.audio.mic_rate as usize);
@@ -244,13 +253,21 @@ mod capture_check {
             super::start_input_stream(&cfg, &derived, buffer.clone(), None, None).unwrap();
         let mut out = Vec::with_capacity(cfg.audio.mic_rate as usize);
         let mut samples = 0;
-        for _ in 0..25 {
+        let mut sum_squares = 0.0f64;
+        let mut peak = 0.0f32;
+        for _ in 0..50 {
             std::thread::sleep(std::time::Duration::from_millis(20));
             assert!(!buffer.drain(&mut out));
+            assert!(out.iter().all(|s| s.is_finite()));
+            sum_squares += out.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>();
+            peak = out.iter().fold(peak, |peak, s| peak.max(s.abs()));
             samples += out.len();
         }
         assert!(!buffer.failed());
         assert!(samples > 0);
-        println!("Received {samples} mono PCM samples");
+        println!(
+            "Received {samples} mono PCM samples: RMS={:.8}, peak={peak:.8}",
+            (sum_squares / samples as f64).sqrt()
+        );
     }
 }

@@ -6,7 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.104"
 clap = { version = "4.6.6", features = ["derive"] }
-cpal = { version = "0.18.2", features = ["jack"] }
 crossbeam-channel = "0.5.17"
 eframe = "0.36.2"
 egui_plot = "0.37.0"
@@ -26,3 +25,4 @@ confy = "2.0.0"
 rand = "0.10.2"
 crossbeam-queue = "0.3.14"
 tempfile = "3.27.0"
+cpal = { version = "0.18.2", features = ["pipewire"] }
