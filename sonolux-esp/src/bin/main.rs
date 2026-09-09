@@ -13,7 +13,7 @@ use embassy_time::{Duration, Timer};
 use esp_hal::clock::CpuClock;
 use esp_hal::timer::timg::TimerGroup;
 use panic_rtt_target as _;
-use sonolux_esp::{led, mdns, net, udp};
+use sonolux_esp::{led, mdns, net};
 
 extern crate alloc;
 
@@ -52,6 +52,12 @@ async fn main(spawner: Spawner) -> ! {
     spawner.spawn(net::connection(controller).expect("spawn wifi connection task"));
     spawner.spawn(net::net_task(runner).expect("spawn network task"));
 
+    // LED render task: pass owned SPI2 and MOSI to avoid unsafe steals
+    let spi2 = peripherals.SPI2;
+    let mosi = peripherals.GPIO4; // connect to LED DIN
+    let dma_ch0 = peripherals.DMA_CH0;
+    spawner.spawn(led::led_task(*stack, spi2, mosi, dma_ch0).expect("spawn LED task"));
+
     // Wait for link and IP
     loop {
         if stack.is_link_up() {
@@ -71,14 +77,6 @@ async fn main(spawner: Spawner) -> ! {
     // Start mDNS responder for device discovery
     spawner.spawn(mdns::mdns_task(*stack).expect("spawn mDNS task"));
 
-    // Start UDP receiver (with ergot)
-    spawner.spawn(udp::udp_task(*stack, spawner).expect("spawn UDP task"));
-
-    // LED render task: pass owned SPI2 and MOSI to avoid unsafe steals
-    let spi2 = peripherals.SPI2;
-    let mosi = peripherals.GPIO4; // connect to LED DIN
-    let dma_ch0 = peripherals.DMA_CH0;
-    spawner.spawn(led::led_task(spi2, mosi, dma_ch0).expect("spawn LED task"));
     loop {
         Timer::after(Duration::from_secs(1)).await;
     }

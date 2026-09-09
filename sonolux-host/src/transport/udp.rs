@@ -1,155 +1,182 @@
-use std::net::IpAddr;
-use std::sync::Arc;
-
 use anyhow::{Context, Result, bail};
-use ergot::interface_manager::utils::std::StdQueue;
-use ergot::toolkits::tokio_udp::{
-    EdgeStack, new_controller_stack, new_std_queue, register_edge_controller_interface,
+use ergot::{
+    interface_manager::utils::std::StdQueue,
+    toolkits::tokio_udp::{
+        EdgeStack, new_controller_stack, new_std_queue, register_edge_controller_interface,
+    },
 };
-use tokio::net::UdpSocket;
-use tokio::runtime::Runtime;
-use tokio::sync::oneshot;
-
-use sonolux_shared::{
-    DeviceConfig, Effect, SetConfigTopic, SetEffect, SetEffectTopic, SetPixels, SetPixelsTopic,
-    SetSolidColor, SetSolidColorTopic, StopCommand, StopTopic,
+use sonolux_shared::{DeviceConfig, Effect, Mode, protocol::*};
+use std::{
+    net::{IpAddr, SocketAddr},
+    sync::Arc,
+    time::{Duration, Instant},
 };
+use tokio::{net::UdpSocket, runtime::Runtime};
 
 pub struct UdpSender {
     stack: EdgeStack,
-    // Keep the interface queue and its worker runtime alive.
     _queue: StdQueue,
-    _runtime: Arc<Runtime>,
-    n_pixels: usize,
+    runtime: Arc<Runtime>,
+    replies: crossbeam_channel::Receiver<Status>,
+    session: u32,
+    sequence: u32,
+    state: State,
+    last_heartbeat: Instant,
 }
-
 impl UdpSender {
     pub fn new(ip: &IpAddr, port: u16, n_pixels: usize) -> Result<Self> {
+        if !(1..=MAX_PIXELS).contains(&n_pixels) {
+            bail!("pixel count must be 1..={MAX_PIXELS}");
+        }
         let runtime = Arc::new(
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
-                .build()
-                .context("failed to create tokio runtime")?,
+                .build()?,
         );
-
         let queue = new_std_queue(4096);
-        let stack: EdgeStack = new_controller_stack(&queue, 1024);
-
-        let target_addr = format!("{}:{}", ip, port);
-        let stack_clone = stack.clone();
-        let queue_clone = queue.clone();
-
-        // Use a oneshot channel to wait for initialization
-        let (tx, rx) = oneshot::channel();
-
+        let stack = new_controller_stack(&queue, UDP_PAYLOAD as u16);
+        let (tx, replies) = crossbeam_channel::unbounded();
+        let listener = stack.clone();
+        let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
         runtime.spawn(async move {
-            let result = Self::setup_interface(&stack_clone, &queue_clone, &target_addr).await;
-            let _ = tx.send(result);
-        });
-
-        // Block until interface is set up
-        runtime.block_on(async {
-            match rx.await {
-                Ok(Ok(())) => Ok(()),
-                Ok(Err(e)) => Err(e),
-                Err(_) => bail!("interface setup task cancelled"),
+            let sub = listener
+                .topics()
+                .heap_bounded_receiver::<StatusTopic>(16, None);
+            let sub = std::pin::pin!(sub);
+            let mut h = sub.subscribe();
+            let _ = ready_tx.send(());
+            loop {
+                let msg = h.recv().await;
+                if tx.send(msg.t).is_err() {
+                    break;
+                }
             }
+        });
+        runtime.block_on(async {
+            ready_rx.await?;
+            let bind = if ip.is_ipv6() { "[::]:0" } else { "0.0.0.0:0" };
+            let socket = UdpSocket::bind(bind).await?;
+            socket.connect(SocketAddr::new(*ip, port)).await?;
+            register_edge_controller_interface(&stack, socket, &queue, None, None)
+                .await
+                .map_err(|e| anyhow::anyhow!("ergot: {e:?}"))?;
+            Ok::<_, anyhow::Error>(())
         })?;
-
-        Ok(Self {
+        let mut sender = Self {
             stack,
             _queue: queue,
-            _runtime: runtime,
-            n_pixels,
-        })
+            runtime,
+            replies,
+            session: rand::random(),
+            sequence: 0,
+            state: State {
+                pixels: n_pixels as u16,
+                ..State::default()
+            },
+            last_heartbeat: Instant::now(),
+        };
+        sender
+            .control(Command::Hello)
+            .context("device did not complete protocol v2 handshake")?;
+        sender.apply()?;
+        Ok(sender)
     }
-
-    async fn setup_interface(stack: &EdgeStack, queue: &StdQueue, target_addr: &str) -> Result<()> {
-        let udp_socket = UdpSocket::bind("0.0.0.0:0")
-            .await
-            .context("failed to bind UDP socket")?;
-
-        udp_socket
-            .connect(target_addr)
-            .await
-            .with_context(|| format!("failed to connect to {}", target_addr))?;
-
-        register_edge_controller_interface(stack, udp_socket, queue, None, None)
-            .await
-            .map_err(|e| anyhow::anyhow!("failed to register ergot interface: {:?}", e))?;
-
+    fn request(&mut self, command: Command) -> Request {
+        self.sequence = self.sequence.wrapping_add(1);
+        Request {
+            session: self.session,
+            sequence: self.sequence,
+            command,
+        }
+    }
+    fn broadcast(&self, request: &Request) -> Result<()> {
+        self.stack
+            .topics()
+            .broadcast::<RequestTopic>(request, None)
+            .map_err(|e| anyhow::anyhow!("send request: {e:?}"))
+    }
+    fn control(&mut self, command: Command) -> Result<()> {
+        let request = self.request(command);
+        for _ in 0..5 {
+            self.broadcast(&request)?;
+            let deadline = Instant::now() + Duration::from_millis(200);
+            while let Some(wait) = deadline.checked_duration_since(Instant::now()) {
+                match self.replies.recv_timeout(wait) {
+                    Ok(status)
+                        if status.session == request.session
+                            && status.sequence == request.sequence =>
+                    {
+                        if status.reply == Reply::Applied {
+                            self.last_heartbeat = Instant::now();
+                            return Ok(());
+                        }
+                        if status.reply == Reply::WriteFailed {
+                            break;
+                        }
+                        bail!("device rejected command: {:?}", status.reply);
+                    }
+                    Ok(_) => {}
+                    Err(crossbeam_channel::RecvTimeoutError::Timeout) => break,
+                    Err(e) => return Err(e.into()),
+                }
+            }
+        }
+        bail!("device acknowledgement timed out")
+    }
+    fn apply(&mut self) -> Result<()> {
+        self.control(Command::Apply(self.state))
+    }
+    pub fn send_full(&mut self, _frame_id: u32, rgb: &[[u8; 3]]) -> Result<()> {
+        if rgb.len() != usize::from(self.state.pixels) {
+            bail!("pixel count mismatch");
+        }
+        if self.state.mode != Mode::Streaming {
+            self.send_start()?;
+        }
+        let mut pixels = heapless::Vec::new();
+        for pixel in rgb {
+            pixels
+                .extend_from_slice(pixel)
+                .map_err(|_| anyhow::anyhow!("frame too large"))?;
+        }
+        let request = self.request(Command::Pixels(pixels));
+        self.broadcast(&request)
+    }
+    pub fn send_start(&mut self) -> Result<()> {
+        self.state.mode = Mode::Streaming;
+        self.apply()
+    }
+    pub fn send_effect(&mut self, effect: Effect) -> Result<()> {
+        self.state.mode = Mode::Effect;
+        self.state.effect = effect;
+        self.apply()
+    }
+    pub fn send_solid_color(&mut self, color: [u8; 3]) -> Result<()> {
+        self.state.mode = Mode::SolidColor;
+        self.state.color = color;
+        self.apply()
+    }
+    pub fn send_config(&mut self, cfg: DeviceConfig) -> Result<()> {
+        self.state.brightness = cfg.brightness;
+        self.apply()
+    }
+    pub fn send_stop(&mut self) -> Result<()> {
+        self.state.mode = Mode::Idle;
+        self.apply()
+    }
+    pub fn disconnect(&mut self) -> Result<()> {
+        self.control(Command::Disconnect)
+    }
+    pub fn check_alive(&mut self) -> Result<()> {
+        if self.last_heartbeat.elapsed() >= Duration::from_millis(500) {
+            self.control(Command::Heartbeat)?;
+        }
         Ok(())
     }
-
-    pub fn send_full(&mut self, frame_id: u32, rgb: &[[u8; 3]]) -> Result<()> {
-        if rgb.len() != self.n_pixels {
-            bail!(
-                "pixel count mismatch: got {}, expected {}",
-                rgb.len(),
-                self.n_pixels
-            );
-        }
-
-        let bytes_needed = 3 * rgb.len();
-        if bytes_needed > sonolux_shared::MAX_PIXEL_BYTES {
-            bail!(
-                "pixel payload too large: need {} bytes, max {}",
-                bytes_needed,
-                sonolux_shared::MAX_PIXEL_BYTES
-            );
-        }
-
-        let mut pixels: heapless::Vec<u8, { sonolux_shared::MAX_PIXEL_BYTES }> =
-            heapless::Vec::new();
-        pixels
-            .resize(bytes_needed, 0)
-            .map_err(|_| anyhow::anyhow!("failed to allocate pixel payload"))?;
-        for (i, px) in rgb.iter().enumerate() {
-            let off = i * 3;
-            pixels[off] = px[0];
-            pixels[off + 1] = px[1];
-            pixels[off + 2] = px[2];
-        }
-
-        let msg = SetPixels { frame_id, pixels };
-        self.stack
-            .topics()
-            .broadcast::<SetPixelsTopic>(&msg, None)
-            .map_err(|e| anyhow::anyhow!("failed to broadcast pixels: {:?}", e))
-    }
-
-    pub fn send_effect(&mut self, effect: Effect) -> Result<()> {
-        let msg = SetEffect { effect };
-        self.stack
-            .topics()
-            .broadcast::<SetEffectTopic>(&msg, None)
-            .map_err(|e| anyhow::anyhow!("failed to broadcast effect: {:?}", e))
-    }
-
-    pub fn send_solid_color(&mut self, rgb: [u8; 3]) -> Result<()> {
-        let msg = SetSolidColor {
-            r: rgb[0],
-            g: rgb[1],
-            b: rgb[2],
-        };
-        self.stack
-            .topics()
-            .broadcast::<SetSolidColorTopic>(&msg, None)
-            .map_err(|e| anyhow::anyhow!("failed to broadcast solid color: {:?}", e))
-    }
-
-    pub fn send_config(&mut self, cfg: DeviceConfig) -> Result<()> {
-        self.stack
-            .topics()
-            .broadcast::<SetConfigTopic>(&cfg, None)
-            .map_err(|e| anyhow::anyhow!("failed to broadcast config: {:?}", e))
-    }
-
-    pub fn send_stop(&mut self) -> Result<()> {
-        let msg = StopCommand;
-        self.stack
-            .topics()
-            .broadcast::<StopTopic>(&msg, None)
-            .map_err(|e| anyhow::anyhow!("failed to broadcast stop: {:?}", e))
+}
+impl Drop for UdpSender {
+    fn drop(&mut self) {
+        // Stop all socket/subscriber tasks when the last runtime owner disappears.
+        let _ = &self.runtime;
     }
 }

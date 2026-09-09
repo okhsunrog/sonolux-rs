@@ -69,8 +69,8 @@ fn main() -> Result<()> {
 
     // GUI channels
     let (gui_data_tx, gui_data_rx) = crossbeam_channel::bounded(4);
-    let (gui_cmd_tx, gui_cmd_rx) = crossbeam_channel::bounded(4);
-    let (gui_event_tx, gui_event_rx) = crossbeam_channel::bounded(4);
+    let (gui_cmd_tx, gui_cmd_rx) = crossbeam_channel::unbounded();
+    let (gui_event_tx, gui_event_rx) = crossbeam_channel::unbounded();
 
     // Clone config for processing thread
     let cfg_clone = cfg.clone();
@@ -78,7 +78,7 @@ fn main() -> Result<()> {
     let dsp_params_clone = dsp_params.clone();
 
     // The control/network worker always runs. Audio is optional in control-only mode.
-    let _processing_handle = std::thread::spawn(move || {
+    let processing_handle = std::thread::spawn(move || {
         if let Err(e) = run_processing_loop(
             cfg_clone,
             config_source,
@@ -95,7 +95,8 @@ fn main() -> Result<()> {
     });
 
     // Run GUI on main thread (required on Linux)
-    gui::run_gui(
+    let shutdown_tx = gui_cmd_tx.clone();
+    let gui_result = gui::run_gui(
         gui::GuiChannels {
             data_rx: gui_data_rx,
             cmd_tx: gui_cmd_tx,
@@ -110,7 +111,12 @@ fn main() -> Result<()> {
             cfg: &cfg,
         },
     )
-    .map_err(|e| anyhow::anyhow!("GUI failed: {e}"))?;
+    .map_err(|e| anyhow::anyhow!("GUI failed: {e}"));
+    let _ = shutdown_tx.send(gui::GuiCommand::Shutdown);
+    processing_handle
+        .join()
+        .map_err(|_| anyhow::anyhow!("processing worker panicked"))?;
+    gui_result?;
 
     Ok(())
 }
@@ -143,6 +149,8 @@ fn run_processing_loop(
     // Host mode - start in SolidColor mode
     let mut host_mode = gui::HostMode::SolidColor;
     let mut streaming_effect = initial_effect;
+    let mut brightness = 255;
+    let mut device_effect = sonolux_shared::Effect::Rainbow;
     let mut solid_color = [255u8, 0, 0]; // Default red
 
     let mut frame_id: u32 = 0;
@@ -158,7 +166,7 @@ fn run_processing_loop(
     let send_event = |event_tx: &Option<crossbeam_channel::Sender<gui::GuiEvent>>,
                       event: gui::GuiEvent| {
         if let Some(tx) = event_tx {
-            let _ = tx.try_send(event);
+            let _ = tx.send(event);
         }
     };
 
@@ -180,25 +188,30 @@ fn run_processing_loop(
                                 if let Err(e) = save_config(&cfg, &config_source) {
                                     error!(?e, "Failed to save config");
                                 }
-                                send_event(&gui_event_tx, gui::GuiEvent::Connected);
+
                                 info!("Connected to device");
 
-                                // Send initial state based on current mode
-                                if let Some(ref mut u) = udp {
+                                let initial = (|| -> Result<()> {
+                                    let u = udp.as_mut().unwrap();
+                                    u.send_config(sonolux_shared::DeviceConfig { brightness })?;
                                     match host_mode {
                                         gui::HostMode::SolidColor => {
-                                            let _ = u.send_solid_color(solid_color);
+                                            u.send_solid_color(solid_color)
                                         }
-                                        gui::HostMode::DeviceEffect => {
-                                            // Will be set when user selects an effect
-                                        }
-                                        gui::HostMode::Idle => {
-                                            let _ = u.send_stop();
-                                        }
-                                        gui::HostMode::Streaming => {
-                                            // Streaming will start automatically
-                                        }
+                                        gui::HostMode::DeviceEffect => u.send_effect(device_effect),
+                                        gui::HostMode::Idle => u.send_stop(),
+                                        gui::HostMode::Streaming => u.send_start(),
                                     }
+                                })();
+                                if let Err(e) = initial {
+                                    send_event(
+                                        &gui_event_tx,
+                                        gui::GuiEvent::ConnectionError(e.to_string()),
+                                    );
+                                    udp = None;
+                                    connected = false;
+                                } else {
+                                    send_event(&gui_event_tx, gui::GuiEvent::Connected);
                                 }
                             }
                             Err(e) => {
@@ -208,7 +221,16 @@ fn run_processing_loop(
                             }
                         }
                     }
+                    gui::GuiCommand::Shutdown => {
+                        if let Some(u) = &mut udp {
+                            let _ = u.disconnect();
+                        }
+                        return Ok(());
+                    }
                     gui::GuiCommand::Disconnect => {
+                        if let Some(u) = &mut udp {
+                            let _ = u.disconnect();
+                        }
                         info!("Disconnecting from device");
                         udp = None;
                         connected = false;
@@ -218,14 +240,31 @@ fn run_processing_loop(
                         info!(?effect, "Switching to Streaming mode");
                         host_mode = gui::HostMode::Streaming;
                         streaming_effect = effect;
+                        if let Some(u) = &mut udp
+                            && let Err(e) = u.send_start()
+                        {
+                            send_event(
+                                &gui_event_tx,
+                                gui::GuiEvent::ConnectionError(e.to_string()),
+                            );
+                            udp = None;
+                            connected = false;
+                        }
                     }
                     gui::GuiCommand::SetDeviceEffect(effect) => {
                         info!(?effect, "Switching to DeviceEffect mode");
+                        device_effect = effect;
                         host_mode = gui::HostMode::DeviceEffect;
                         if let Some(ref mut u) = udp
                             && let Err(e) = u.send_effect(effect)
                         {
                             error!(?e, "send effect failed");
+                            send_event(
+                                &gui_event_tx,
+                                gui::GuiEvent::ConnectionError(e.to_string()),
+                            );
+                            udp = None;
+                            connected = false;
                         }
                     }
                     gui::GuiCommand::SetSolidColor(color) => {
@@ -236,6 +275,12 @@ fn run_processing_loop(
                             && let Err(e) = u.send_solid_color(color)
                         {
                             error!(?e, "send solid color failed");
+                            send_event(
+                                &gui_event_tx,
+                                gui::GuiEvent::ConnectionError(e.to_string()),
+                            );
+                            udp = None;
+                            connected = false;
                         }
                     }
                     gui::GuiCommand::Stop => {
@@ -245,6 +290,12 @@ fn run_processing_loop(
                             && let Err(e) = u.send_stop()
                         {
                             error!(?e, "send stop failed");
+                            send_event(
+                                &gui_event_tx,
+                                gui::GuiEvent::ConnectionError(e.to_string()),
+                            );
+                            udp = None;
+                            connected = false;
                         }
                     }
                     gui::GuiCommand::SetFrequencyRange(min, max) => {
@@ -261,27 +312,43 @@ fn run_processing_loop(
                             }
                         }
                     }
-                    gui::GuiCommand::SetBrightness(brightness) => {
+                    gui::GuiCommand::SetBrightness(value) => {
+                        brightness = value;
                         info!(brightness, "Setting brightness");
                         if let Some(ref mut u) = udp
                             && let Err(e) =
                                 u.send_config(sonolux_shared::DeviceConfig { brightness })
                         {
                             error!(?e, "send config failed");
+                            send_event(
+                                &gui_event_tx,
+                                gui::GuiEvent::ConnectionError(e.to_string()),
+                            );
+                            udp = None;
+                            connected = false;
                         }
                     }
                     gui::GuiCommand::DiscoverDevice => {
-                        if let Some(ip) =
-                            transport::mdns::discover_ledstrip(std::time::Duration::from_secs(2))
-                        {
-                            info!(%ip, "mDNS discovered device");
-                            send_event(&gui_event_tx, gui::GuiEvent::DeviceDiscovered(ip));
-                        } else {
-                            info!("mDNS discovery did not find a device");
-                        }
+                        let tx = gui_event_tx.clone();
+                        std::thread::spawn(move || {
+                            if let Some(ip) = transport::mdns::discover_ledstrip(
+                                std::time::Duration::from_secs(2),
+                            ) && let Some(tx) = tx
+                            {
+                                let _ = tx.send(gui::GuiEvent::DeviceDiscovered(ip));
+                            }
+                        });
                     }
                 }
             }
+        }
+
+        if let Some(u) = &mut udp
+            && let Err(e) = u.check_alive()
+        {
+            send_event(&gui_event_tx, gui::GuiEvent::ConnectionError(e.to_string()));
+            udp = None;
+            connected = false;
         }
 
         // Only process audio and send pixels in Streaming mode when connected
@@ -349,6 +416,12 @@ fn run_processing_loop(
             && let Err(err) = u.send_full(frame_id, &wire_rgb)
         {
             error!(?err, "udp send failed");
+            send_event(
+                &gui_event_tx,
+                gui::GuiEvent::ConnectionError(err.to_string()),
+            );
+            udp = None;
+            connected = false;
         }
         frame_id = frame_id.wrapping_add(1);
     }

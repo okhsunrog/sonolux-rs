@@ -30,6 +30,7 @@ pub enum ConnectionState {
 /// Commands sent from GUI back to main loop
 #[derive(Debug, Clone)]
 pub enum GuiCommand {
+    Shutdown,
     /// Connect to device
     Connect(IpAddr, u16),
     /// Disconnect from device

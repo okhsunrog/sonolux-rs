@@ -46,6 +46,8 @@ mutex = { version = "1.0.2", features = ["impl-critical-section"] }
 sonolux-shared = { path = "../sonolux-shared", features = ["defmt"] }
 sonolux-runtime = { path = "../sonolux-runtime", default-features = false, features = ["defmt"] }
 ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", version = "0.12.0", default-features = false, features = ["defmt-v1"] }
+rand_core = { version = "0.10.1", default-features = false }
+smart-leds-trait = { version = "0.3.2", default-features = false }
 
 [profile.dev]
 # Rust debug is too slow.

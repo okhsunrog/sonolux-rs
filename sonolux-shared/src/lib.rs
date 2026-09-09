@@ -141,3 +141,5 @@ pub enum ErrorCode {
     DeserializationFailed,
     Unknown,
 }
+
+pub mod protocol;

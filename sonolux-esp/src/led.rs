@@ -1,15 +1,12 @@
 use defmt::info;
-use embassy_time::{Duration, Timer};
 
-use crate::{LED_COMMAND_CHANNEL, LedCommand, MAX_PIXELS};
+use crate::MAX_PIXELS;
 
 use sonolux_runtime::LedController;
 
-/// LED refresh interval in milliseconds
-const LED_REFRESH_INTERVAL_MS: u64 = 2;
-
 #[embassy_executor::task]
 pub async fn led_task(
+    stack: embassy_net::Stack<'static>,
     spi2: esp_hal::peripherals::SPI2<'static>,
     mosi: esp_hal::peripherals::GPIO4<'static>,
     dma_ch0: esp_hal::peripherals::DMA_CH0<'static>,
@@ -50,43 +47,10 @@ pub async fn led_task(
     let rng = esp_hal::rng::Rng::new();
 
     // Create LED controller from led-runtime
-    let mut controller: LedController<_, _, MAX_PIXELS> = LedController::new(ws, rng);
+    let controller: LedController<_, _, MAX_PIXELS> = LedController::new(ws, rng);
 
     info!("LED controller initialized");
 
-    let receiver = LED_COMMAND_CHANNEL.receiver();
-
-    loop {
-        // Process any pending commands (non-blocking)
-        while let Ok(cmd) = receiver.try_receive() {
-            match cmd {
-                LedCommand::SetPixels(pixels) => {
-                    let _ = controller.set_pixels(&pixels);
-                }
-                LedCommand::SetEffect(effect) => {
-                    info!("Setting effect: {:?}", effect);
-                    controller.set_effect(effect);
-                }
-                LedCommand::SetSolidColor { r, g, b } => {
-                    info!("Setting solid color: RGB({}, {}, {})", r, g, b);
-                    controller.set_solid_color(r, g, b);
-                }
-                LedCommand::SetConfig(config) => {
-                    info!("Setting config: brightness={}", config.brightness);
-                    controller.set_config(config);
-                }
-                LedCommand::Stop => {
-                    info!("Stopping");
-                    controller.stop();
-                }
-            }
-        }
-
-        // Tick the controller (renders and writes to strip)
-        if let Err(e) = controller.tick().await {
-            defmt::error!("LED tick error: {:?}", defmt::Debug2Format(&e));
-        }
-
-        Timer::after(Duration::from_millis(LED_REFRESH_INTERVAL_MS)).await;
-    }
+    let mut device = sonolux_runtime::Device::new(controller);
+    crate::udp::run(stack, &mut device).await;
 }

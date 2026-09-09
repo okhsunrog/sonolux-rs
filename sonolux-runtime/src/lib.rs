@@ -10,3 +10,6 @@ pub use spi::ws2812;
 
 // Re-export commonly used types
 pub use smart_leds_trait::{RGB8, SmartLedsWriteAsync};
+
+mod device;
+pub use device::Device;

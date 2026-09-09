@@ -1020,6 +1020,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-queue"
+version = "0.3.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "03e8bd762f7479489c70ed6c768ddca99d7296857de437a68dcb2a94365b3fae"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4184,12 +4193,14 @@ dependencies = [
  "confy",
  "cpal",
  "crossbeam-channel",
+ "crossbeam-queue",
  "eframe",
  "egui_plot",
  "ergot",
  "heapless 0.9.3",
  "mdns-sd",
  "postcard",
+ "rand 0.10.2",
  "realfft",
  "rustfft",
  "serde",
@@ -4207,6 +4218,7 @@ dependencies = [
  "embassy-time",
  "embedded-hal-async",
  "futures",
+ "heapless 0.9.3",
  "rand 0.10.2",
  "rand_core 0.10.1",
  "smart-leds-trait",
@@ -4231,6 +4243,7 @@ name = "sonolux-sim"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "clap",
  "eframe",
  "embassy-time",
  "ergot",
@@ -4239,6 +4252,7 @@ dependencies = [
  "postcard",
  "rand 0.10.2",
  "smart-leds-trait",
+ "sonolux-host",
  "sonolux-runtime",
  "sonolux-shared",
  "tokio",

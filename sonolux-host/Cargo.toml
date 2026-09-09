@@ -25,3 +25,5 @@ ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", features
 
 sonolux-shared = { path = "../sonolux-shared", features = ["std"] }
 confy = "2.0.0"
+rand = "0.10.2"
+crossbeam-queue = "0.3.14"
