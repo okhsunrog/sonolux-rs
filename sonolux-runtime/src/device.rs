@@ -12,6 +12,7 @@ pub struct Device<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N:
     last_seen: u64,
     last_frame: u64,
     last_reply: Reply,
+    retired: Option<(u32, u32)>,
 }
 impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Device<S, R, N> {
     pub fn new(controller: LedController<S, R, N>) -> Self {
@@ -23,6 +24,7 @@ impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Devic
             last_seen: 0,
             last_frame: 0,
             last_reply: Reply::Applied,
+            retired: None,
         }
     }
     pub fn session(&self) -> Option<u32> {
@@ -36,6 +38,7 @@ impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Devic
             self.controller.stop();
         }
         if self.state.mode == Mode::Streaming
+            && self.controller.mode() != Mode::Idle
             && now.saturating_sub(self.last_frame) >= STREAM_TIMEOUT_MS
         {
             // Preserve desired Streaming state, but clear stale output until a fresh frame.
@@ -44,8 +47,23 @@ impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Devic
         self.controller.tick().await
     }
     pub async fn receive(&mut self, request: &Request, now: u64) -> Status {
+        if self.session.is_none()
+            && self.retired == Some((request.session, request.sequence))
+            && matches!(request.command, Command::Disconnect)
+        {
+            if self.last_reply == Reply::WriteFailed && self.controller.tick().await.is_ok() {
+                self.last_reply = Reply::Applied;
+            }
+            return Status {
+                session: request.session,
+                sequence: request.sequence,
+                reply: self.last_reply,
+                state: self.state,
+            };
+        }
         let mut reply = Reply::Applied;
         if self.session.is_none() && matches!(request.command, Command::Hello) {
+            self.retired = None;
             self.session = Some(request.session);
             self.sequence = None;
         }
@@ -110,6 +128,7 @@ impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Devic
                     self.controller.stop();
                     self.state.mode = Mode::Idle;
                     self.session = None;
+                    self.retired = Some((request.session, request.sequence));
                 }
             }
             self.sequence = Some(request.sequence);

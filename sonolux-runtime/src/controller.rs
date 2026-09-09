@@ -120,8 +120,8 @@ where
     pub async fn tick(&mut self) -> Result<(), S::Error> {
         let now = Instant::now();
         let dt = now
-            .duration_since(self.last_tick)
             .as_millis()
+            .saturating_sub(self.last_tick.as_millis())
             .min(u64::from(u32::MAX)) as u32;
         self.last_tick = now;
         match self.mode {

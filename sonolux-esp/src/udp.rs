@@ -69,6 +69,7 @@ pub async fn run<S, R, const N: usize>(
     let mut processor = EdgeFrameProcessor::new();
     let mut peer = None;
     loop {
+        let deadline = embassy_time::Instant::now() + embassy_time::Duration::from_millis(16);
         let now = embassy_time::Instant::now().as_millis();
         if device.tick(now).await.is_err() {
             warn!("LED write failed; retrying");
@@ -77,7 +78,7 @@ pub async fn run<S, R, const N: usize>(
         match select3(
             socket.recv_from(scratch),
             consumer.wait_read(),
-            embassy_time::Timer::after_millis(16),
+            embassy_time::Timer::at(deadline),
         )
         .await
         {

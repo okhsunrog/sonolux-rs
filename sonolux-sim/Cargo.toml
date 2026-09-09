@@ -13,21 +13,14 @@ eframe = "0.36.2"
 
 # Async runtime
 tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "time", "sync", "net"] }
-embassy-time = { version = "0.5.1", features = ["std", "generic-queue-8"] }
 
 # Networking with ergot
 ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", features = ["tokio-std"] }
-postcard = "1.1.3"
-heapless = "0.9.3"
 
 # RNG
 rand = "0.10.2"
-
-# Utilities
-tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 anyhow = "1.0.104"
-futures = "0.3.34"
 clap = { version = "4.6.6", features = ["derive"] }
 
 [dev-dependencies]

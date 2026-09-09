@@ -25,6 +25,9 @@ pub struct UdpSender {
 }
 impl UdpSender {
     pub fn new(ip: &IpAddr, port: u16, n_pixels: usize) -> Result<Self> {
+        if !ip.is_ipv4() {
+            bail!("Sonolux currently supports IPv4 devices");
+        }
         if !(1..=MAX_PIXELS).contains(&n_pixels) {
             bail!("pixel count must be 1..={MAX_PIXELS}");
         }

@@ -511,6 +511,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "domain"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0c13d25dfb29edf328c7eb4ebb24838ade355272d685ba0402b8751567c3dde2"
+dependencies = [
+ "domain-macros",
+ "heapless 0.9.3",
+ "jiff",
+ "octseq",
+]
+
+[[package]]
+name = "domain-macros"
+version = "0.12.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e68f247cb4e380bcdf44c1e27d7d046cbb321c4ab4a01271a51dfb19326b6b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "edge-mdns"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4c32f19b7b4fb455e0bc270bcfe8ca595813ea935a2606447a32fe99b0b1843"
+dependencies = [
+ "domain",
+ "heapless 0.9.3",
+ "rand_core 0.10.1",
+]
+
+[[package]]
 name = "embassy-embedded-hal"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1810,6 +1844,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "octseq"
+version = "0.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "182eab3e1cd9cdc0ecf1ce3342d9844f3dc7d098f0694569bfdf327b612d69fd"
+dependencies = [
+ "heapless 0.9.3",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2262,12 +2305,10 @@ name = "sonolux-esp"
 version = "0.1.0"
 dependencies = [
  "bbqueue",
- "critical-section",
  "defmt 1.1.1",
  "embassy-executor",
  "embassy-futures",
  "embassy-net 0.9.1",
- "embassy-sync 0.8.0",
  "embassy-time",
  "ergot",
  "esp-alloc",
@@ -2278,10 +2319,8 @@ dependencies = [
  "heapless 0.9.3",
  "mutex",
  "panic-rtt-target",
- "postcard",
  "rand_core 0.10.1",
  "rtt-target",
- "serde",
  "smart-leds-trait",
  "sonolux-runtime",
  "sonolux-shared",
@@ -2305,6 +2344,7 @@ name = "sonolux-shared"
 version = "0.1.0"
 dependencies = [
  "defmt 1.1.1",
+ "edge-mdns",
  "ergot",
  "heapless 0.9.3",
  "postcard",
