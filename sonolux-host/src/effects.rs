@@ -144,7 +144,7 @@ pub fn visualize_energy(state: &mut EnergyState, mel: &[f32], out: &mut [[u8; 3]
     state.buf.extend_from_slice(mel);
     let gain = state.buf.iter().copied().fold(0.0f32, f32::max).max(1e-6);
     for v in &mut state.buf {
-        *v = (*v / gain) * (n_half as f32 - 1.0);
+        *v = (*v / gain) * n_half as f32;
     }
 
     let thirds = state.buf.len() / 3;
@@ -283,5 +283,18 @@ mod tests {
         set_mirrored(&mut out, 0, [1, 2, 3]);
         set_mirrored(&mut out, 1, [4, 5, 6]);
         assert_eq!(out, [[4, 5, 6], [1, 2, 3], [1, 2, 3], [1, 2, 3], [4, 5, 6]]);
+    }
+}
+
+#[cfg(test)]
+mod energy_regression {
+    #[test]
+    fn shortest_strips_show_energy() {
+        for n in [2, 3] {
+            let mut out = vec![[0; 3]; n];
+            let mut state = super::EnergyState::new(n / 2);
+            super::visualize_energy(&mut state, &[1.0; 24], &mut out);
+            assert!(out.iter().any(|p| p.iter().any(|c| *c > 0)));
+        }
     }
 }

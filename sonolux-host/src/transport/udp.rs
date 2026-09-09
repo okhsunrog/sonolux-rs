@@ -142,6 +142,10 @@ impl UdpSender {
         let request = self.request(Command::Pixels(pixels));
         self.broadcast(&request)
     }
+    pub fn set_state(&mut self, state: State) -> Result<()> {
+        self.state = state;
+        self.apply()
+    }
     pub fn send_start(&mut self) -> Result<()> {
         self.state.mode = Mode::Streaming;
         self.apply()

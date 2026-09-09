@@ -10,6 +10,12 @@ use serde::{Deserialize, Serialize};
 /// Simple LED strip control application with GUI
 #[derive(Parser, Debug)]
 pub struct Cli {
+    #[arg(long)]
+    pub audio_backend: Option<String>,
+    #[arg(long)]
+    pub audio_device: Option<String>,
+    #[arg(long)]
+    pub list_audio_devices: bool,
     /// Path to config file (TOML). Default: config.toml
     #[arg(long)]
     pub config: Option<PathBuf>,
@@ -26,6 +32,8 @@ pub struct Config {
     pub audio: Audio,
     #[serde(default)]
     pub dsp: Dsp,
+    #[serde(default)]
+    pub control: sonolux_shared::protocol::State,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -134,6 +142,7 @@ impl Default for Config {
                 min_volume_threshold: 1e-7,
             },
             dsp: Dsp::default(),
+            control: sonolux_shared::protocol::State::default(),
         }
     }
 }
@@ -156,6 +165,8 @@ pub fn load_config(cli: &Cli) -> Result<(Config, DerivedConfig, ConfigSource)> {
         )
     };
 
+    tracing::info!(path = %match &source {ConfigSource::File(p)=>p.clone(),ConfigSource::Confy=>confy::get_configuration_file_path(APP_NAME,None)?}.display(), "Configuration file");
+
     // Derived + validation
     let derived = derive(&cfg)?;
     Ok((cfg, derived, source))
@@ -164,7 +175,7 @@ pub fn load_config(cli: &Cli) -> Result<(Config, DerivedConfig, ConfigSource)> {
 pub fn save_config(cfg: &Config, source: &ConfigSource) -> Result<()> {
     match source {
         ConfigSource::Confy => {
-            confy::store(APP_NAME, None, cfg).context("saving config")?;
+            save_config_file(cfg, &confy::get_configuration_file_path(APP_NAME, None)?)?;
         }
         ConfigSource::File(path) => save_config_file(cfg, path)?,
     }
@@ -173,10 +184,22 @@ pub fn save_config(cfg: &Config, source: &ConfigSource) -> Result<()> {
 
 fn save_config_file(cfg: &Config, path: &Path) -> Result<()> {
     let text = toml::to_string_pretty(cfg).context("serializing config")?;
-    fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+    use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(text.as_bytes())?;
+    file.as_file().sync_all()?;
+    file.persist(path)
+        .with_context(|| format!("replace {}", path.display()))?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
 }
 
-fn derive(cfg: &Config) -> Result<DerivedConfig> {
+pub fn derive(cfg: &Config) -> Result<DerivedConfig> {
     // Validate config parameters
     if cfg.led.n_pixels < 2 {
         bail!("n_pixels must be >= 2");
@@ -243,11 +266,23 @@ fn derive(cfg: &Config) -> Result<DerivedConfig> {
         bail!("min_volume_threshold must be >= 0");
     }
 
+    if cfg.audio.mic_rate > 384_000 || cfg.dsp.n_fft_bins > 512 {
+        bail!("DSP allocation limit exceeded");
+    }
     let samples_per_frame = (cfg.audio.mic_rate / cfg.audio.fps) as usize;
+    let total = samples_per_frame
+        .checked_mul(cfg.audio.rolling_history as usize)
+        .context("DSP size overflow")?;
+    if total > 65_536
+        || (total.next_power_of_two() / 2 + 1).saturating_mul(cfg.dsp.n_fft_bins) > 4_194_304
+    {
+        bail!("DSP allocation limit exceeded");
+    }
     let frame_period = Duration::from_secs_f64(1.0 / cfg.audio.fps as f64);
 
     // LED refresh limit ≈ 30us per pixel + 50us reset
-    let max_led_fps = (((cfg.led.n_pixels as f64 * 30e-6) + 50e-6).recip()) as u32;
+    let max_led_fps =
+        ((sonolux_shared::protocol::MAX_PIXELS as f64 * 30e-6 + 350e-6).recip()) as u32;
     if cfg.audio.fps > max_led_fps {
         bail!(
             "FPS must be <= {} for {} pixels",

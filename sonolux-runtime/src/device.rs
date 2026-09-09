@@ -77,6 +77,7 @@ impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Devic
                     {
                         reply = Reply::Invalid;
                     } else {
+                        let previous_mode = self.state.mode;
                         self.state = *state;
                         self.controller.set_brightness(state.brightness);
                         match state.mode {
@@ -88,8 +89,10 @@ impl<S: SmartLedsWriteAsync<Color = RGB8>, R: Rng + Clone, const N: usize> Devic
                             ),
                             Mode::Effect => self.controller.set_effect(state.effect),
                             Mode::Streaming => {
-                                self.controller.stop();
-                                self.last_frame = now;
+                                if previous_mode != Mode::Streaming {
+                                    self.controller.stop();
+                                    self.last_frame = now;
+                                }
                             }
                         }
                     }

@@ -55,3 +55,12 @@ pub fn compute_mel_matrix(
     }
     melmat
 }
+
+/// Interior triangle peaks, matching compute_mel_matrix exactly.
+pub fn center_frequencies(bands: usize, min: f32, max: f32) -> Vec<f32> {
+    let low = hertz_to_mel(min);
+    let step = (hertz_to_mel(max) - low) / (bands + 1) as f32;
+    (1..=bands)
+        .map(|i| mel_to_hertz(low + step * i as f32))
+        .collect()
+}

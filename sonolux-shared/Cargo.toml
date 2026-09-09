@@ -10,6 +10,7 @@ postcard-schema = { version = "0.2.5", default-features = false, features = ["de
 heapless = { version = "0.9.3", features = ["serde"] }
 defmt = { version = "1.1.1", optional = true }
 ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", default-features = false }
+edge-mdns = { version = "0.8.0", default-features = false }
 
 [features]
 default = []

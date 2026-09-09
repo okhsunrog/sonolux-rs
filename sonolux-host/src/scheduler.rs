@@ -16,5 +16,5 @@ pub fn sleep_until_next_frame(period: Duration) {
         thread::sleep(next - now);
     }
     // Tick-aligned: anchor to scheduled "next" to avoid drift
-    LAST_TICK.with(|last| last.set(Some(next)));
+    LAST_TICK.with(|last| last.set(Some(next.max(now))));
 }

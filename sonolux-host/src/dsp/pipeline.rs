@@ -65,7 +65,12 @@ impl DspState {
     /// # Returns
     /// A configured DSP state ready for processing audio frames
     pub fn new(cfg: &Config, params: DspParams) -> Result<Self> {
-        let samples_per_frame = (cfg.audio.mic_rate / cfg.audio.fps) as usize;
+        let mut validated = cfg.clone();
+        validated.dsp.n_fft_bins = params.n_fft_bins;
+        validated.dsp.min_frequency = params.min_frequency;
+        validated.dsp.max_frequency = params.max_frequency;
+        let derived = crate::config::derive(&validated)?;
+        let samples_per_frame = derived.samples_per_frame;
         let rolling_history = cfg.audio.rolling_history as usize;
         let total_samples = samples_per_frame * rolling_history;
 
@@ -155,6 +160,12 @@ impl DspState {
     /// 5. Apply power spectrum (square)
     /// 6. Normalize with adaptive gain control
     /// 7. Apply temporal smoothing
+    pub fn reset(&mut self) {
+        self.y_roll.fill(0.0);
+        self.mel_buf.fill(0.0);
+        self.mel_gain = ExpFilter::new(1e-1, 0.01, 0.99);
+        self.mel_smoothing = ExpFilterVec::new(self.mel_buf.len(), 0.0, 0.5, 0.99);
+    }
     pub fn push_audio_and_compute_mel(&mut self, chunk: &[f32]) -> Option<&[f32]> {
         if chunk.len() != self.samples_per_frame {
             return None;
@@ -265,5 +276,80 @@ impl DspState {
         for value in self.mel_buf.iter_mut() {
             *value /= gain;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn params() -> DspParams {
+        DspParams {
+            n_fft_bins: 24,
+            min_frequency: 200.0,
+            max_frequency: 12000.0,
+        }
+    }
+    #[test]
+    fn rejects_invalid_live_parameters_before_allocating() {
+        let cfg = Config::default();
+        for (min, max) in [
+            (1000.0, 1000.0),
+            (2000.0, 1000.0),
+            (f32::NAN, 1000.0),
+            (0.0, 50000.0),
+        ] {
+            assert!(
+                DspState::new(
+                    &cfg,
+                    DspParams {
+                        min_frequency: min,
+                        max_frequency: max,
+                        ..params()
+                    }
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            DspState::new(
+                &cfg,
+                DspParams {
+                    n_fft_bins: usize::MAX,
+                    ..params()
+                }
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn silence_flushes_history_and_reset_matches_fresh_pipeline() {
+        let cfg = Config::default();
+        let mut dsp = DspState::new(&cfg, params()).unwrap();
+        let tone: Vec<_> = (0..dsp.samples_per_frame)
+            .map(|i| (i as f32 * 1000.0 * std::f32::consts::TAU / 48000.0).sin())
+            .collect();
+        assert!(
+            dsp.push_audio_and_compute_mel(&tone)
+                .unwrap()
+                .iter()
+                .any(|v| *v > 0.1)
+        );
+        let silence = vec![0.0; dsp.samples_per_frame];
+        for _ in 0..100 {
+            dsp.push_audio_and_compute_mel(&silence);
+        }
+        assert!(
+            dsp.push_audio_and_compute_mel(&silence)
+                .unwrap()
+                .iter()
+                .all(|v| *v < 1e-5)
+        );
+        dsp.reset();
+        let mut fresh = DspState::new(&cfg, params()).unwrap();
+        fresh.reset();
+        assert_eq!(
+            dsp.push_audio_and_compute_mel(&tone),
+            fresh.push_audio_and_compute_mel(&tone)
+        );
     }
 }
