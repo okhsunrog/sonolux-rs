@@ -68,8 +68,8 @@ pub fn list_input_devices() -> Result<()> {
         match cpal::host_from_id(id).and_then(|host| host.input_devices()) {
             Ok(devices) => {
                 println!("{id:?}:");
-                for device in devices {
-                    println!("  {device}");
+                for (index, device) in devices.enumerate() {
+                    println!("  #{index}: {device}");
                 }
             }
             Err(e) => eprintln!("{id:?}: {e}"),
@@ -101,17 +101,27 @@ pub fn start_input_stream(
         let result = (|| -> Result<cpal::Stream> {
             let host = cpal::host_from_id(id)?;
             let device = if let Some(name) = device_name {
-                let matches: Vec<_> = host
-                    .input_devices()?
-                    .filter(|d| d.to_string().to_lowercase().contains(&name.to_lowercase()))
-                    .collect();
-                if matches.len() != 1 {
-                    bail!(
-                        "device name matches {} inputs; use a unique name from --list-audio-devices",
-                        matches.len()
-                    );
+                if let Some(index) = name.strip_prefix('#') {
+                    host.input_devices()?
+                        .nth(
+                            index
+                                .parse::<usize>()
+                                .context("audio device index must be #number")?,
+                        )
+                        .context("audio input index out of range")?
+                } else {
+                    let matches: Vec<_> = host
+                        .input_devices()?
+                        .filter(|d| d.to_string().to_lowercase().contains(&name.to_lowercase()))
+                        .collect();
+                    if matches.len() != 1 {
+                        bail!(
+                            "device name matches {} inputs; choose a unique name or #index from --list-audio-devices",
+                            matches.len()
+                        );
+                    }
+                    matches.into_iter().next().unwrap()
                 }
-                matches.into_iter().next().unwrap()
             } else {
                 host.default_input_device()
                     .context("no default input device")?
@@ -219,5 +229,28 @@ mod tests {
         b.push(0.4);
         assert!(!b.drain(&mut out));
         assert_eq!(out, [0.4]);
+    }
+}
+
+#[cfg(test)]
+mod capture_check {
+    #[test]
+    #[ignore = "requires a live local audio backend"]
+    fn opens_real_input_and_receives_pcm() {
+        let cfg = crate::config::Config::default();
+        let derived = crate::config::derive(&cfg).unwrap();
+        let buffer = super::AudioBuffer::new(cfg.audio.mic_rate as usize);
+        let _stream =
+            super::start_input_stream(&cfg, &derived, buffer.clone(), None, None).unwrap();
+        let mut out = Vec::with_capacity(cfg.audio.mic_rate as usize);
+        let mut samples = 0;
+        for _ in 0..25 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert!(!buffer.drain(&mut out));
+            samples += out.len();
+        }
+        assert!(!buffer.failed());
+        assert!(samples > 0);
+        println!("Received {samples} mono PCM samples");
     }
 }

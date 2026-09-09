@@ -222,3 +222,49 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod acknowledgement_tests {
+    use super::*;
+    use rand::SeedableRng;
+    struct FailOnce(bool);
+    impl SmartLedsWriteAsync for FailOnce {
+        type Color = RGB8;
+        type Error = ();
+        async fn write<T, I>(&mut self, _: T) -> Result<(), ()>
+        where
+            T: IntoIterator<Item = I>,
+            I: Into<RGB8>,
+        {
+            if core::mem::take(&mut self.0) {
+                Err(())
+            } else {
+                Ok(())
+            }
+        }
+    }
+    #[test]
+    fn acknowledgements_require_successful_output_and_disconnect_is_idempotent() {
+        futures::executor::block_on(async {
+            let mut device = Device::<_, _, 60>::new(LedController::new(
+                FailOnce(true),
+                rand::rngs::SmallRng::seed_from_u64(0),
+            ));
+            let request = Request {
+                session: 1,
+                sequence: 1,
+                command: Command::Hello,
+            };
+            assert_eq!(device.receive(&request, 0).await.reply, Reply::WriteFailed);
+            assert_eq!(device.receive(&request, 1).await.reply, Reply::Applied);
+            let request = Request {
+                session: 1,
+                sequence: 2,
+                command: Command::Disconnect,
+            };
+            assert_eq!(device.receive(&request, 2).await.reply, Reply::Applied);
+            assert_eq!(device.receive(&request, 3).await.reply, Reply::Applied);
+            assert_eq!(device.session(), None);
+        });
+    }
+}

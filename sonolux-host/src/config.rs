@@ -16,7 +16,7 @@ pub struct Cli {
     pub audio_device: Option<String>,
     #[arg(long)]
     pub list_audio_devices: bool,
-    /// Path to config file (TOML). Default: config.toml
+    /// Path to config file (TOML). Default: confy app directory for led-host
     #[arg(long)]
     pub config: Option<PathBuf>,
 

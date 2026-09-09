@@ -90,9 +90,13 @@ pub fn conflict(packet: &[u8], hostname: &str, ip: Ipv4Addr) -> bool {
     let Ok(message) = Message::from_octets(packet) else {
         return false;
     };
-    for section in [message.answer(), message.authority(), message.additional()]
-        .into_iter()
-        .flatten()
+    for section in [
+        message.answer().ok().filter(|_| message.header().qr()),
+        message.authority().ok(),
+        message.additional().ok().filter(|_| message.header().qr()),
+    ]
+    .into_iter()
+    .flatten()
     {
         for record in section.flatten() {
             let Ok(Some(record)) = record.into_record::<AllRecordData<_, _>>() else {

@@ -1,0 +1,19 @@
+[device]
+ip = "127.0.0.1"
+port = 7777
+
+[led]
+n_pixels = 60
+gamma = true
+
+[audio]
+mic_rate = 48000
+fps = 60
+rolling_history = 2
+min_volume_threshold = 0.0001
+
+[dsp]
+n_fft_bins = 24
+min_frequency = 200.0
+max_frequency = 12000.0
+default_effect = "spectrum"

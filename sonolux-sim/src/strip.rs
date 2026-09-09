@@ -8,6 +8,7 @@ use smart_leds_trait::{RGB8, SmartLedsWriteAsync};
 pub struct EguiStrip {
     pixels: Arc<Mutex<Vec<RGB8>>>,
     num_pixels: usize,
+    context: Arc<Mutex<Option<eframe::egui::Context>>>,
 }
 
 impl EguiStrip {
@@ -16,6 +17,16 @@ impl EguiStrip {
         Self {
             pixels: Arc::new(Mutex::new(vec![RGB8::new(0, 0, 0); num_pixels])),
             num_pixels,
+            context: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn set_context(&self, ctx: eframe::egui::Context) {
+        *self.context.lock().unwrap() = Some(ctx);
+    }
+    pub fn wake(&self) {
+        if let Some(ctx) = self.context.lock().unwrap().as_ref() {
+            ctx.request_repaint();
         }
     }
 
@@ -39,6 +50,8 @@ impl SmartLedsWriteAsync for EguiStrip {
         guard.extend(iterator.into_iter().map(Into::into));
         // Ensure we have the right number of pixels
         guard.resize(self.num_pixels, RGB8::new(0, 0, 0));
+        drop(guard);
+        self.wake();
         Ok(())
     }
 }

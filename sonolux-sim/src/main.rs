@@ -29,9 +29,11 @@ fn main() -> Result<()> {
     }
     let status = std::sync::Arc::new(std::sync::Mutex::new("Ready".to_owned()));
     let worker_status = status.clone();
+    let notify = strip.clone();
     runtime.spawn(async move {
         if let Err(e) = server::run(socket, strip).await {
             *worker_status.lock().unwrap() = format!("Server failed: {e:#}");
+            notify.wake();
         }
     });
     let options = eframe::NativeOptions {
@@ -41,7 +43,8 @@ fn main() -> Result<()> {
     let result = eframe::run_native(
         "Sonolux simulator",
         options,
-        Box::new(move |_| {
+        Box::new(move |cc| {
+            gui_strip.set_context(cc.egui_ctx.clone());
             Ok(Box::new(SimulatorApp {
                 strip: gui_strip,
                 port: cli.port,
@@ -62,11 +65,6 @@ struct SimulatorApp {
 
 impl eframe::App for SimulatorApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // Request continuous repaint
-        root_ui
-            .ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
-
         egui::CentralPanel::default().show(root_ui, |ui| {
             ui.heading("LED Strip Simulator");
             ui.label(format!("Listening on UDP port {}", self.port));

@@ -4,19 +4,7 @@ use egui_plot::{Line, Plot, PlotPoint, PlotPoints};
 
 use std::net::IpAddr;
 
-/// Host operating mode - determines what is sent to the device
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum HostMode {
-    /// Device runs its own effect
-    #[default]
-    DeviceEffect,
-    /// Device displays a solid color
-    SolidColor,
-    /// Host streams audio-reactive pixels
-    Streaming,
-    /// Device is stopped (idle)
-    Idle,
-}
+pub use sonolux_shared::Mode as HostMode;
 
 /// Connection state
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -74,7 +62,45 @@ pub enum EffectType {
 }
 
 /// Data frame sent from main loop to GUI for display
-pub type FrameMailbox = std::sync::Arc<std::sync::Mutex<Option<GuiFrame>>>;
+#[derive(Clone, Default)]
+pub struct FrameMailbox(std::sync::Arc<FrameData>);
+#[derive(Default)]
+struct FrameData {
+    latest: std::sync::Mutex<Option<GuiFrame>>,
+    context: std::sync::Mutex<Option<egui::Context>>,
+}
+impl FrameMailbox {
+    pub fn publish(&self, frame: GuiFrame) {
+        *self.0.latest.lock().unwrap() = Some(frame);
+        self.wake();
+    }
+    fn take(&self) -> Option<GuiFrame> {
+        self.0.latest.lock().unwrap().take()
+    }
+    fn wake(&self) {
+        if let Some(ctx) = self.0.context.lock().unwrap().as_ref() {
+            ctx.request_repaint();
+        }
+    }
+    fn set_context(&self, ctx: egui::Context) {
+        *self.0.context.lock().unwrap() = Some(ctx);
+    }
+}
+#[derive(Clone)]
+pub struct EventSender {
+    tx: Sender<GuiEvent>,
+    frames: FrameMailbox,
+}
+impl EventSender {
+    pub fn new(tx: Sender<GuiEvent>, frames: FrameMailbox) -> Self {
+        Self { tx, frames }
+    }
+    pub fn send(&self, event: GuiEvent) -> Result<(), crossbeam_channel::SendError<GuiEvent>> {
+        let result = self.tx.send(event);
+        self.frames.wake();
+        result
+    }
+}
 
 pub struct GuiFrame {
     pub centers: Vec<f32>,
@@ -147,7 +173,8 @@ pub fn run_gui(channels: GuiChannels, config: GuiConfig) -> Result<(), eframe::E
     eframe::run_native(
         title,
         native_options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            rx.set_context(cc.egui_ctx.clone());
             Ok(Box::new(App {
                 rx,
                 tx,
@@ -158,7 +185,7 @@ pub fn run_gui(channels: GuiChannels, config: GuiConfig) -> Result<(), eframe::E
                 host_mode: match initial_state.mode {
                     sonolux_shared::Mode::Idle => HostMode::Idle,
                     sonolux_shared::Mode::Streaming => HostMode::Streaming,
-                    sonolux_shared::Mode::Effect => HostMode::DeviceEffect,
+                    sonolux_shared::Mode::Effect => HostMode::Effect,
                     sonolux_shared::Mode::SolidColor => HostMode::SolidColor,
                 },
                 streaming_effect: initial_effect,
@@ -259,7 +286,7 @@ impl eframe::App for App {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
         // Check for new data
-        if let Some(frame) = self.rx.lock().unwrap().take() {
+        if let Some(frame) = self.rx.take() {
             self.last = Some(frame);
         }
 
@@ -286,9 +313,6 @@ impl eframe::App for App {
             }
         }
 
-        // Request repaint to keep GUI responsive
-        ctx.request_repaint_after(std::time::Duration::from_millis(33));
-
         // Show error popup if there's one
         if let Some(error_msg) = self.error_popup.clone() {
             egui::Window::new("Error")
@@ -305,18 +329,22 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default().show(root_ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                if self.control_only {
-                    self.render_control_only_ui(ui);
-                } else {
-                    self.render_full_ui(ui);
-                }
-            });
+            self.render_scrolled(ui);
         });
     }
 }
 
 impl App {
+    fn render_scrolled(&mut self, ui: &mut egui::Ui) -> (f32, f32) {
+        let output = egui::ScrollArea::vertical().show(ui, |ui| {
+            if self.control_only {
+                self.render_control_only_ui(ui);
+            } else {
+                self.render_full_ui(ui);
+            }
+        });
+        (output.inner_rect.height(), output.content_size.y)
+    }
     fn send(&mut self, command: GuiCommand) {
         if matches!(command, GuiCommand::Connect(..)) {
             self.connection_state = ConnectionState::Connecting;
@@ -552,8 +580,8 @@ impl App {
                 self.host_mode = HostMode::SolidColor;
                 self.send(GuiCommand::SetSolidColor(self.solid_color));
             }
-            if mode_button(ui, "Effect", HostMode::DeviceEffect, self.host_mode) {
-                self.host_mode = HostMode::DeviceEffect;
+            if mode_button(ui, "Effect", HostMode::Effect, self.host_mode) {
+                self.host_mode = HostMode::Effect;
                 let eff = self.dev_effect.to_sonolux_shared(self.solid_color);
                 self.send(GuiCommand::SetDeviceEffect(eff));
             }
@@ -609,7 +637,7 @@ impl App {
                     ui.colored_label(color_preview, "███████");
                 });
             }
-            HostMode::DeviceEffect => {
+            HostMode::Effect => {
                 ui.heading("Device Effect");
                 let old_effect = self.dev_effect;
                 egui::ComboBox::from_label("Effect")
@@ -678,5 +706,64 @@ impl App {
                 self.send(GuiCommand::SetBrightness(self.brightness));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn panels_scroll_inside_small_viewports() {
+        let (tx, _) = crossbeam_channel::unbounded();
+        let (_, event_rx) = crossbeam_channel::unbounded();
+        let mut app = App {
+            rx: FrameMailbox::default(),
+            tx,
+            event_rx,
+            last: Some(GuiFrame {
+                mel: vec![0.; 24],
+                centers: vec![200.; 24],
+                rgb: vec![[0; 3]; 60],
+            }),
+            connection_state: ConnectionState::Disconnected,
+            error_popup: None,
+            host_mode: HostMode::SolidColor,
+            streaming_effect: EffectType::Spectrum,
+            min_freq: 200.,
+            max_freq: 12000.,
+            sample_rate: 48000.,
+            r_points: vec![],
+            g_points: vec![],
+            b_points: vec![],
+            freq_slider_changed: false,
+            control_only: false,
+            dev_effect: DeviceEffectChoice::Rainbow,
+            solid_color: [255, 0, 0],
+            brightness: 255,
+            device_ip: "127.0.0.1".into(),
+            device_ip_edit: "127.0.0.1".into(),
+            device_port: 7777,
+            device_port_edit: "7777".into(),
+        };
+        for control_only in [false, true] {
+            app.control_only = control_only;
+            let ctx = egui::Context::default();
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600., 300.),
+                )),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |root| {
+                egui::CentralPanel::default().show(root, |ui| {
+                    let (viewport, content) = app.render_scrolled(ui);
+                    assert!(viewport <= 300.);
+                    assert!(content > viewport, "long controls should be scrollable");
+                    assert!(ui.min_rect().bottom() <= 300.);
+                });
+            });
+            output.textures_delta.clear();
+        }
     }
 }

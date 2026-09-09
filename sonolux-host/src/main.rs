@@ -7,7 +7,7 @@ use sonolux_host::{
     gui, scheduler, transport,
 };
 use sonolux_shared::Mode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -19,7 +19,10 @@ fn main() -> Result<()> {
     if cli.list_audio_devices {
         return audio::list_input_devices();
     }
-    let (cfg, derived, source) = config::load_config(&cli)?;
+    let (mut cfg, derived, source) = config::load_config(&cli)?;
+    if cli.control_only && cfg.control.mode == Mode::Streaming {
+        cfg.control.mode = Mode::Idle;
+    }
     let buffer = audio::AudioBuffer::new(cfg.audio.mic_rate as usize);
     let _stream = if cli.control_only {
         None
@@ -37,9 +40,10 @@ fn main() -> Result<()> {
         "scroll" => gui::EffectType::Scroll,
         _ => gui::EffectType::Spectrum,
     };
-    let frames = Arc::new(Mutex::new(None));
+    let frames = gui::FrameMailbox::default();
     let (commands, rx) = crossbeam_channel::unbounded();
     let (events, event_rx) = crossbeam_channel::unbounded();
+    let events = gui::EventSender::new(events, frames.clone());
     let worker_cfg = cfg.clone();
     let worker_frames = frames.clone();
     let worker_events = events.clone();
@@ -93,7 +97,7 @@ fn run(
     audio: Arc<audio::AudioBuffer>,
     frames: gui::FrameMailbox,
     commands: crossbeam_channel::Receiver<gui::GuiCommand>,
-    events: crossbeam_channel::Sender<gui::GuiEvent>,
+    events: gui::EventSender,
     mut effect: gui::EffectType,
 ) -> Result<()> {
     let derived = config::derive(&cfg)?;
@@ -113,6 +117,8 @@ fn run(
     let mut udp: Option<transport::udp::UdpSender> = None;
     let mut sequence = 0u32;
     let mut audio_failed = false;
+    let mut last_pcm = std::time::Instant::now();
+    let mut preview_stale = false;
     let discovery = Arc::new(std::sync::atomic::AtomicBool::new(false));
     cfg.control.pixels = cfg.led.n_pixels;
     let report = |e: anyhow::Error| {
@@ -130,6 +136,7 @@ fn run(
                     if let Some(u) = &mut udp {
                         let _ = u.disconnect();
                     }
+                    config::save_config(&cfg, &source)?;
                     return Ok(());
                 }
                 gui::GuiCommand::Connect(ip, port) => {
@@ -276,12 +283,28 @@ fn run(
                 if rms < cfg.audio.min_volume_threshold {
                     rgb.fill([0; 3]);
                 }
-                *frames.lock().unwrap() = Some(gui::GuiFrame {
+                frames.publish(gui::GuiFrame {
                     mel: mel.to_vec(),
                     centers: centers.clone(),
                     rgb: rgb.clone(),
                 });
             }
+        }
+        if processed > 0 {
+            last_pcm = std::time::Instant::now();
+            preview_stale = false;
+        }
+        if cfg.control.mode == Mode::Streaming
+            && last_pcm.elapsed().as_secs() >= 1
+            && !preview_stale
+        {
+            rgb.fill([0; 3]);
+            preview_stale = true;
+            frames.publish(gui::GuiFrame {
+                mel: vec![0.0; centers.len()],
+                centers: centers.clone(),
+                rgb: rgb.clone(),
+            });
         }
         carry.drain(..processed);
         if cfg.control.mode == Mode::Streaming && processed > 0 && !audio_failed {
