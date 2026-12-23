@@ -1,0 +1,5 @@
+# Pinned so that new Clippy lints cannot break CI on their own. Update deliberately.
+# sonolux-esp has its own nightly toolchain file.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
