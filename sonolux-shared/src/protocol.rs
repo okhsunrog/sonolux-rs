@@ -1,7 +1,10 @@
-//! Protocol v2: one ordered request topic; controls carry complete desired state.
+//! Protocol v3: one ordered request topic; controls carry complete desired state.
 use crate::{Effect, Mode};
 use postcard_schema::Schema;
 use serde::{Deserialize, Serialize};
+/// Bump on every wire change; it is part of the topic names and the mDNS record.
+pub const VERSION: u8 = 3;
+pub const UDP_PORT: u16 = 7777;
 pub const MAX_PIXELS: usize = 480;
 pub const UDP_PAYLOAD: usize = 1472;
 pub const SESSION_TIMEOUT_MS: u64 = 3000;
@@ -14,6 +17,9 @@ pub struct State {
     pub color: [u8; 3],
     pub brightness: u8,
     pub pixels: u16,
+    /// Keep a built-in effect or solid color running after the session ends, and
+    /// resume it after a power cycle. Streaming always needs a host.
+    pub standalone: bool,
 }
 impl Default for State {
     fn default() -> Self {
@@ -23,6 +29,7 @@ impl Default for State {
             color: [255, 0, 0],
             brightness: 255,
             pixels: 60,
+            standalone: false,
         }
     }
 }
@@ -50,7 +57,10 @@ pub struct Request {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Reply {
     Applied,
+    /// Another session owns the device.
     Busy,
+    /// The device has no session (it expired or the device restarted): send Hello.
+    NoSession,
     Invalid,
     Stale,
     WriteFailed,
@@ -63,8 +73,8 @@ pub struct Status {
     pub reply: Reply,
     pub state: State,
 }
-ergot::topic!(RequestTopic, Request, "sonolux/v2/request");
-ergot::topic!(StatusTopic, Status, "sonolux/v2/status");
+ergot::topic!(RequestTopic, Request, "sonolux/v3/request");
+ergot::topic!(StatusTopic, Status, "sonolux/v3/status");
 /// Wrapping serial numbers; a sender must never have 2^31 outstanding requests.
 pub fn newer(a: u32, b: u32) -> bool {
     (a.wrapping_sub(b) as i32) > 0

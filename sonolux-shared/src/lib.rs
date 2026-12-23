@@ -4,24 +4,7 @@ use serde::{Deserialize, Serialize};
 pub mod gamma;
 pub mod mdns;
 pub mod protocol;
-pub const MAX_PIXEL_BYTES: usize = protocol::MAX_PIXELS * 3;
-
-/// Update device configuration
-#[derive(Debug, Clone, Serialize, Deserialize, Schema, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct DeviceConfig {
-    pub brightness: u8,
-}
-
-impl DeviceConfig {
-    pub fn new(brightness: u8) -> Self {
-        Self { brightness }
-    }
-
-    pub fn full_brightness() -> Self {
-        Self { brightness: 255 }
-    }
-}
+pub mod setup;
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, Schema, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -40,6 +23,31 @@ pub enum Effect {
     Cylon { color: [u8; 3] },
     /// Running lights effect with specified color
     RunningLights { color: [u8; 3] },
+}
+
+impl Effect {
+    /// The configurable color, or `None` for effects that choose their own.
+    pub fn color(self) -> Option<[u8; 3]> {
+        match self {
+            Self::Rainbow | Self::Fire | Self::Twinkle => None,
+            Self::Breathe { color }
+            | Self::SnowSparkle { color }
+            | Self::Cylon { color }
+            | Self::RunningLights { color } => Some(color),
+        }
+    }
+
+    /// The same effect in another color; effects without one are unchanged.
+    #[must_use]
+    pub fn with_color(self, color: [u8; 3]) -> Self {
+        match self {
+            Self::Rainbow | Self::Fire | Self::Twinkle => self,
+            Self::Breathe { .. } => Self::Breathe { color },
+            Self::SnowSparkle { .. } => Self::SnowSparkle { color },
+            Self::Cylon { .. } => Self::Cylon { color },
+            Self::RunningLights { .. } => Self::RunningLights { color },
+        }
+    }
 }
 
 #[derive(Debug, Copy, Clone, Serialize, Deserialize, Schema, PartialEq, Eq)]

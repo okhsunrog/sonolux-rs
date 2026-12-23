@@ -2,7 +2,7 @@
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use sonolux_host::{
-    audio::{AudioBuffer, start_input_stream},
+    audio::{AudioBuffer, Capture, Selection},
     config::{Config, derive},
     dsp::{
         mel::center_frequencies,
@@ -118,8 +118,11 @@ fn check_capture(cfg: &Config, input: &str, frequency: &AtomicU32) {
     let derived = derive(cfg).unwrap();
     let audio = AudioBuffer::new(cfg.audio.mic_rate as usize);
     // Explicit selection makes it impossible for ALSA fallback to pass this test.
-    let _input =
-        start_input_stream(cfg, &derived, audio.clone(), Some("pipewire"), Some(input)).unwrap();
+    let selection = Selection {
+        backend: Some("pipewire".into()),
+        device: Some(input.into()),
+    };
+    let capture = Capture::open(&cfg.audio, derived.samples_per_frame, &audio, &selection).unwrap();
     let mut dsp = DspState::new(
         cfg,
         DspParams {
@@ -154,7 +157,7 @@ fn check_capture(cfg: &Config, input: &str, frequency: &AtomicU32) {
         let mut measured_samples = 0;
         while start.elapsed() < Duration::from_millis(1400) {
             std::thread::sleep(Duration::from_millis(10));
-            assert!(!audio.failed(), "capture stream failed");
+            assert!(capture.failure().is_none(), "capture stream failed");
             assert!(!audio.drain(&mut pcm), "capture overrun");
             assert!(pcm.iter().all(|s| s.is_finite()));
             total_samples += pcm.len();

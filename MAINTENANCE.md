@@ -22,6 +22,23 @@ Work based on the September 2026 review. Hardware validation is tracked separate
 - [x] Run final workspace tests, Clippy, formatting, firmware build, and dependency audit.
 - [ ] Hardware: verify SPI timing, physical strip, and DHCP reconnect with the device.
 
+## December 2026 review
+
+- [x] Treat xruns and default-device changes as non-fatal; restart capture after real failures and log their cause.
+- [x] Move the device connection to its own thread: automatic reconnect, `NoSession`/`Busy` answers, frames continue while an acknowledgement is lost (protocol v3).
+- [x] Restart the firmware after a panic and on a hung LED loop (RTC watchdog).
+- [x] Standalone effects that outlive the host and a power cycle; power-fail-safe settings storage.
+- [x] Wi-Fi setup over USB instead of rebuilding the firmware.
+- [x] GUI: audio input selection, list of discovered devices with their ports, colors for device effects.
+- [x] Energy follows loudness; request audio buffers that match the configured FPS; one silence threshold default; reject unknown effect names.
+- [x] Debounced settings writes on a separate thread.
+- [x] Pin Rust and the Ergot revision, add a Nix dev shell, licenses, and the `domain`/`url` security updates.
+- [ ] Hardware: flash writes while Wi-Fi is active, USB setup, watchdog and panic restarts, standalone resume after a power cycle.
+
+Checked on the desktop: unit and UDP integration tests, the live PipeWire loopback test, and the real GUI
+against the simulator in an isolated session. The firmware is only compiled and linted; its state machine,
+storage format and setup protocol are covered by host tests with a simulated flash.
+
 ## Validation on 2026-09-10
 
 - Desktop: 27 tests passed; two opt-in live audio tests are ignored by the standard suite and were run separately.

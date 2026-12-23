@@ -206,7 +206,6 @@ impl DspState {
     #[inline]
     fn compute_fft(&mut self) {
         let total_samples = self.samples_per_frame * self.rolling_history;
-        let n_fft = self.input_buf.len();
 
         // Apply Hamming window to reduce spectral leakage
         for i in 0..total_samples {
@@ -214,9 +213,7 @@ impl DspState {
         }
 
         // Zero-pad remaining samples for power-of-two FFT
-        for i in total_samples..n_fft {
-            self.input_buf[i] = 0.0;
-        }
+        self.input_buf[total_samples..].fill(0.0);
 
         // Compute real-to-complex FFT
         let _ = self.r2c.process_with_scratch(

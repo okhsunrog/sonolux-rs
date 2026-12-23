@@ -5,8 +5,11 @@ and a desktop simulator. Rust 2024 throughout.
 
 ## Desktop
 
-Use current stable Rust. Linux builds need ALSA, PipeWire, libclang, udev, xkbcommon and
-Wayland development packages (the CI workflow lists Ubuntu package names).
+Rust is installed through rustup; `rust-toolchain.toml` pins the version so that new
+Clippy lints cannot break CI on their own. Linux builds need ALSA, PipeWire, libclang,
+udev, xkbcommon and Wayland development packages (the CI workflow lists Ubuntu package
+names). On NixOS run `nix develop` (or `nix-shell`) first; it also provides the
+libraries needed at run time.
 
 ```sh
 cp config.example.toml config.toml
@@ -16,12 +19,14 @@ cargo run --locked -p sonolux-host -- --config config.toml --control-only
 ```
 
 Click Connect in the host. The example uses the local simulator. For hardware,
-enter its IP or use Discover via mDNS. Set `led.n_pixels` to the actual strip
+enter its IP and port or use Search network, which lists every compatible device
+found via mDNS. Set `led.n_pixels` to the actual strip
 length, from 2 to 480; it is sent to the device for effect coordinates and frame
 validation. The simulator's `--pixels` controls its displayed physical length;
 use the same value in the host. `--headless` runs the simulator without a window.
 
-For audio, omit `--control-only`. Select capture explicitly when needed:
+For audio, omit `--control-only`. Choose the input in the GUI; the choice is saved.
+Command line options override it for one run:
 
 ```sh
 cargo run --locked -p sonolux-host -- --list-audio-devices
@@ -35,8 +40,10 @@ For duplicate names, use an index from the device list, for example
 Without a backend override, native PipeWire is tried first, followed by other available
 backends if selecting, opening or playing the stream fails. The configured
 sample rate must be supported by the backend; Sonolux does not resample PCM
-itself, while PipeWire can convert from its graph format. Runtime capture
-errors are shown in the GUI; restart capture after repairing the input device.
+itself, while PipeWire can convert from its graph format. When the input is
+missing or stops, the GUI shows the reason and capture restarts by itself, retrying
+every 1–15 seconds. Xruns and a changed default device do not interrupt it.
+Buffers are requested small enough for at least one callback per frame.
 JACK is not enabled; ALSA remains available as a fallback and a CPAL build dependency.
 Run from your desktop user session so PipeWire can find its socket through
 `XDG_RUNTIME_DIR` (normally `/run/user/$(id -u)`). Selecting `--audio-backend pipewire`
@@ -49,9 +56,9 @@ Capture prefers stereo `f32` when offered by the backend.
 The configuration path is logged at startup. Without `--config`, it is resolved
 by confy under the existing application name `led-host` (typically
 `~/.config/led-host/default-config.toml` on Linux). Device address, brightness,
-mode, device effect, solid color, visualization selection and frequency bounds
-are saved there, or back to the explicitly selected file. Writes use a temporary
-file, fsync and atomic rename. Audio backend/device selection is a CLI override.
+mode, device effect, colors, visualization selection, frequency bounds and audio
+input are saved there, or back to the explicitly selected file. Changes are written
+half a second after the last one, using a temporary file, fsync and atomic rename.
 
 ## ESP32-C3
 
@@ -61,15 +68,32 @@ are applied:
 
 ```sh
 cd sonolux-esp
-SSID='your-network' PASSWORD='your-password' cargo build --locked --release
+cargo build --locked --release
 # With the intended ESP32-C3 attached, explicitly flash/run:
-SSID='your-network' PASSWORD='your-password' cargo run --locked --release
+cargo run --locked --release
 ```
 
-The runner uses probe-rs. Wi-Fi credentials are compiled into the image; do not
-commit them. SSID must contain 1–32 bytes; a WPA2 password must contain 8–63 bytes.
-An empty password selects an open network. Invalid settings are diagnosed over
-RTT; LED initialization and clearing happen without waiting for DHCP.
+The runner uses probe-rs. Configure Wi-Fi over the board's own USB port:
+
+```sh
+cargo run --locked -p sonolux-host -- wifi                  # show the status
+cargo run --locked -p sonolux-host -- wifi --ssid 'network' # asks for the password
+cargo run --locked -p sonolux-host -- wifi --clear          # forget the stored network
+```
+
+`SONOLUX_WIFI_PASSWORD` replaces the prompt in scripts. The device stores the network
+in flash **unencrypted** and restarts. SSID must contain 1–32 bytes; a WPA2 password
+must contain 8–63 bytes, and an empty one selects an open network. Alternatively,
+`SSID` and `PASSWORD` environment variables at build time compile a fallback network
+into the image; do not publish such images. LED initialization, standalone effects and
+USB setup do not depend on Wi-Fi.
+
+Settings live in the default `nvs` partition in a private format that is not
+compatible with ESP-IDF NVS; any previous contents are overwritten. Two alternating
+sectors per record keep the old value if power fails during a write.
+
+A panic is reported over RTT and then restarts the device. An 8-second hardware
+watchdog does the same if the LED loop hangs.
 
 LED data uses GPIO4 (SPI2 MOSI), GRB ordering, 3.2 MHz SPI and one full-frame DMA
 buffer. The driver sends 480 pixels: 5760 encoded bytes plus 140 reset bytes
@@ -79,21 +103,31 @@ power supply and physical timing for your actual strip.
 
 ## Protocol and lifecycle
 
-Protocol v2 currently supports IPv4 and uses Ergot topics `sonolux/v2/request` and `sonolux/v2/status`.
-Update host, simulator and firmware together; v1 devices cannot complete the
-new handshake. All commands and frames use one request topic, a random session
+Protocol v3 currently supports IPv4 and uses Ergot topics `sonolux/v3/request` and `sonolux/v3/status`.
+Update host, simulator and firmware together; devices with an older protocol do not
+answer and are left out of the network search. All commands and frames use one request topic, a random session
 identifier and wrapping sequence number. Controls carry complete desired state
-and are acknowledged after LED output succeeds. Lost acknowledgements are
-retried up to five times, 200 ms apart. Duplicate controls are idempotent;
-stale packets cannot restore a stream after Stop. Pixel frames are not retried.
+and are acknowledged after LED output succeeds. Unacknowledged controls are repeated
+every 200 ms with a new sequence number, while frames keep flowing. Duplicate controls
+are idempotent; stale packets cannot restore a stream after Stop. Pixel frames are not
+retried.
+
+The host connection runs on its own thread and is restored automatically. After 2
+seconds of silence it opens a new socket and resumes the same session, sending the
+complete state again. A device that has restarted answers `NoSession`; one owned by
+another controller answers `Busy`. Both are shown in the GUI while attempts continue.
 
 A full 480-pixel request with maximum serial numbers occupies **1471 bytes**,
 including the Ergot header, within the 1472-byte IPv4 UDP payload limit. Messages
 with malformed lengths or unsupported pixel counts are rejected. Each device
 has one session owner. Heartbeats run every 500 ms; after 3 seconds without valid
-session traffic the device clears output and releases ownership. Streaming
-output is cleared after 1 second without fresh frames. Disconnect and GUI close
-request an immediate stop/release. mDNS advertises protocol v2, probes a name
+session traffic the device releases ownership. Streaming output is cleared after 1
+second without fresh frames. Disconnect and GUI close release the device immediately.
+
+When a session ends, the strip goes dark unless "Keep running without this computer"
+is enabled: then a device effect or solid color continues, and resumes after a power
+cycle. The device stores that state once it has been unchanged for 5 seconds.
+Streaming always needs the host. mDNS advertises protocol v3, probes a name
 based on the hardware address, changes suffix on conflict and restarts after IP
 changes. UDP listens on all local addresses so DHCP changes do not require a reboot.
 
@@ -116,7 +150,8 @@ connection. Overrun discards the queued prefix and resets FFT/filter history.
 Silence gating happens after DSP and still updates the preview. The FFT uses a
 Hamming window and zero padding; each triangular mel band sums magnitudes and
 then squares the sum. This is a visualization signal, not calibrated acoustic
-power or dB. Adaptive peak gain and temporal smoothing follow; plots use the
+power or dB. Energy bars are relative to the loudest moment of roughly the last
+15 seconds, so they follow the volume. Adaptive peak gain and temporal smoothing follow; plots use the
 actual mel triangle center frequencies. FFT history and mel matrix allocations
 are bounded to 65,536 samples and 4,194,304 coefficients.
 
@@ -133,6 +168,7 @@ cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo machete
 cargo audit
+# The same firmware checks, from its own directory:
 cd sonolux-esp
 cargo fmt --all -- --check
 cargo clippy --locked --release -- -D warnings
@@ -141,9 +177,11 @@ cargo audit
 ```
 
 CI builds both workspaces and runs desktop regression tests. Tests cover SPI
-bytes, effect timing/length, DSP validation and silence, PCM loss, state ordering,
-UDP handshake/reconnect, lost acknowledgements, delayed frames after Stop and the
-maximum serialized frame. CI does not flash a device or prove hardware timing.
+bytes, effect timing/length, DSP validation and silence, PCM loss, capture restarts,
+state ordering, UDP handshake, device restarts, busy devices, lost acknowledgements,
+delayed frames after Stop, standalone effects, power loss during flash writes, the USB
+setup protocol and the maximum serialized frame. CI does not flash a device or prove
+hardware timing.
 
 Opt-in tests from a running desktop PipeWire/WirePlumber session:
 
@@ -165,12 +203,17 @@ CI because they need a running audio session.
 Registry dependencies and both lockfiles were updated, including major releases.
 The ESP family is pinned together at upstream revision
 `a56d1113c4b013789b812fffe5622d3f0e3dad49`: published esp-radio beta and published
-HAL releases otherwise require incompatible HAL ranges. Ergot is locked to
-`5a5fab8234339ecdc252e18c41ef2676bd6bb091`. Keep each family coherent when updating.
+HAL releases otherwise require incompatible HAL ranges. Ergot is pinned to
+`5a5fab8234339ecdc252e18c41ef2676bd6bb091` in both workspaces. Keep each family
+coherent when updating.
 Some upstream transitive dependencies remain on older majors. In the ESP lockfile,
 `crypto-common 0.1.7` pins `generic-array =0.14.7`, and `ccm 0.4.4` pins
 `subtle =2.4`; Cargo cannot update those independently without changing upstream
-requirements. The September 2026
-RustSec audit found no known vulnerabilities, with maintenance notices for
-`atomic-polyfill` (postcard/heapless), `ttf-parser` (desktop window decorations)
-and `paste` (ESP/RISC-V). These notices are not suppressed in the audit output.
+requirements. The December 2026 RustSec audit found no known vulnerabilities after
+updating `domain` (the mDNS parser) and `url`. Unmaintained, unsound and yanked
+notices for transitive dependencies remain and are not suppressed in the audit output.
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT) at your option.

@@ -13,7 +13,25 @@ exclude = [
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/okhsunrog/sonolux-rs"
 
 [workspace.dependencies]
 sonolux-shared = { path = "sonolux-shared" }
 sonolux-runtime = { path = "sonolux-runtime" }
+sonolux-host = { path = "sonolux-host" }
+
+# Keep this revision identical to the one in sonolux-esp/Cargo.toml: both ends
+# must agree on the wire format.
+ergot = { git = "https://github.com/jamesmunns/ergot", rev = "5a5fab8234339ecdc252e18c41ef2676bd6bb091", default-features = false }
+
+anyhow = "1.0.104"
+clap = { version = "4.6.6", features = ["derive"] }
+eframe = "0.36.2"
+heapless = { version = "0.9.3", features = ["serde"] }
+rand = "0.10.2"
+serde = { version = "1.0.229", default-features = false, features = ["derive"] }
+smart-leds-trait = { version = "0.3.2", default-features = false }
+tokio = { version = "1.53.1", features = ["macros", "rt", "time", "sync", "net"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }

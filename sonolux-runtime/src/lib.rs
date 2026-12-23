@@ -12,4 +12,5 @@ pub use spi::ws2812;
 pub use smart_leds_trait::{RGB8, SmartLedsWriteAsync};
 
 mod device;
+pub mod store;
 pub use device::Device;

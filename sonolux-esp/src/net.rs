@@ -1,23 +1,45 @@
+use crate::storage::Storage;
 use defmt::{info, warn};
 use embassy_net::Runner;
 use embassy_time::{Duration, Timer};
+use sonolux_runtime::store::Slot;
+use sonolux_shared::setup::{WifiCredentials, WifiSource};
+
+/// Stored credentials win over the ones compiled into the firmware.
+pub fn credentials(storage: &mut Storage) -> (WifiSource, Option<WifiCredentials>) {
+    if let Some(stored) = storage
+        .load::<Option<WifiCredentials>>(Slot::WIFI)
+        .flatten()
+        .filter(|stored| stored.validate().is_ok())
+    {
+        return (WifiSource::Stored, Some(stored));
+    }
+    let ssid = option_env!("SSID").unwrap_or("");
+    if ssid.is_empty() {
+        warn!("Wi-Fi is not configured: connect USB and run `sonolux-host wifi --ssid NAME`");
+        return (WifiSource::Missing, None);
+    }
+    match WifiCredentials::new(ssid, option_env!("PASSWORD").unwrap_or("")) {
+        Ok(built_in) => (WifiSource::Firmware, Some(built_in)),
+        Err(error) => {
+            warn!(
+                "Invalid Wi-Fi build settings: {}",
+                defmt::Display2Format(&error)
+            );
+            (WifiSource::Missing, None)
+        }
+    }
+}
 
 #[embassy_executor::task]
-pub async fn connection(mut controller: esp_radio::wifi::WifiController<'static>) {
+pub async fn connection(
+    mut controller: esp_radio::wifi::WifiController<'static>,
+    credentials: WifiCredentials,
+) {
     use esp_radio::wifi::{AuthenticationMethodConfig, Config, sta::StationConfig};
 
-    info!("start connection task");
-    let ssid = option_env!("SSID").unwrap_or("");
-    let password = option_env!("PASSWORD").unwrap_or("");
-    if ssid.is_empty()
-        || ssid.len() > 32
-        || (!password.is_empty() && !(8..=63).contains(&password.len()))
-    {
-        warn!(
-            "Invalid Wi-Fi build settings: provide SSID (1..32 bytes) and PASSWORD (8..63 bytes, or empty for open Wi-Fi)"
-        );
-        return;
-    }
+    info!("Connecting to Wi-Fi network {}", credentials.ssid());
+    let password = credentials.password();
     let authentication = if password.is_empty() {
         AuthenticationMethodConfig::Open
     } else {
@@ -25,7 +47,7 @@ pub async fn connection(mut controller: esp_radio::wifi::WifiController<'static>
     };
     let config = Config::Station(
         StationConfig::default()
-            .with_ssid(ssid.try_into().expect("validated SSID"))
+            .with_ssid(credentials.ssid().try_into().expect("validated SSID"))
             .with_authentication(authentication),
     );
 

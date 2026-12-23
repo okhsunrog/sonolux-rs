@@ -1,5 +1,5 @@
 use crate::EffectRunner;
-use embassy_time::{Duration, Instant, Timer};
+use embassy_time::Instant;
 use rand_core::Rng;
 use smart_leds_trait::{RGB8, SmartLedsWriteAsync};
 use sonolux_shared::{Effect, Mode};
@@ -25,7 +25,6 @@ where
     effect: Option<EffectRunner<N, R>>,
     current_effect: Option<Effect>,
     last_tick: Instant,
-    gamma_correction: bool,
     dirty: bool,
 }
 
@@ -47,7 +46,6 @@ where
             effect: None,
             current_effect: None,
             last_tick: Instant::now(),
-            gamma_correction: true,
             dirty: true,
         }
     }
@@ -65,9 +63,6 @@ where
         }
         Ok(())
     }
-    pub fn pixel_count(&self) -> usize {
-        self.active_pixels
-    }
     /// Full frame only: trailing bytes and wrong lengths are errors.
     pub fn set_pixels(&mut self, data: &[u8]) -> Result<(), PixelError> {
         if data.len() != self.active_pixels * 3 {
@@ -81,10 +76,11 @@ where
         Ok(())
     }
     pub fn set_effect(&mut self, effect: Effect) {
-        if self.current_effect != Some(effect) {
-            self.effect = Some(EffectRunner::init(effect, self.rng.clone()));
-            self.current_effect = Some(effect);
+        match &mut self.effect {
+            Some(runner) => runner.set_effect(effect),
+            None => self.effect = Some(EffectRunner::init(effect, self.rng.clone())),
         }
+        self.current_effect = Some(effect);
         self.mode = Mode::Effect;
         self.dirty = true;
     }
@@ -93,18 +89,9 @@ where
         self.mode = Mode::SolidColor;
         self.dirty = true;
     }
-    pub fn set_config(&mut self, config: sonolux_shared::DeviceConfig) {
-        self.set_brightness(config.brightness);
-    }
     pub fn set_brightness(&mut self, value: u8) {
         if value != self.brightness {
             self.brightness = value;
-            self.dirty = true;
-        }
-    }
-    pub fn set_gamma_correction(&mut self, enabled: bool) {
-        if enabled != self.gamma_correction {
-            self.gamma_correction = enabled;
             self.dirty = true;
         }
     }
@@ -146,7 +133,8 @@ where
             .take(self.active_pixels)
         {
             let mut color = [px.r, px.g, px.b];
-            if self.gamma_correction && self.mode != Mode::Streaming {
+            // Streamed frames are already gamma corrected by the host.
+            if self.mode != Mode::Streaming {
                 color = sonolux_shared::gamma::apply_gamma(color);
             }
             *out = RGB8::new(
@@ -160,12 +148,6 @@ where
         self.strip.write(self.output.iter().copied()).await?;
         self.dirty = false;
         Ok(())
-    }
-    pub async fn run(&mut self, refresh_interval_ms: u64) -> ! {
-        loop {
-            let _ = self.tick().await;
-            Timer::after(Duration::from_millis(refresh_interval_ms.max(1))).await;
-        }
     }
 }
 fn scale(value: u8, brightness: u8) -> u8 {

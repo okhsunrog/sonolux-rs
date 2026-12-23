@@ -20,4 +20,6 @@ pub const MAX_PIXELS: usize = sonolux_shared::protocol::MAX_PIXELS;
 pub mod led;
 pub mod mdns;
 pub mod net;
+pub mod setup;
+pub mod storage;
 pub mod udp;

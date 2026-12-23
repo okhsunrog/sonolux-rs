@@ -1,64 +1,30 @@
+use crate::{
+    audio::{InputDevice, Selection},
+    config::{Config, Control, Visualization},
+    transport::{link::LinkStatus, mdns::Discovered},
+    worker::Command,
+};
 use crossbeam_channel::{Receiver, Sender};
 use eframe::egui;
 use egui_plot::{Line, Plot, PlotPoint, PlotPoints};
+use sonolux_shared::{Effect, Mode};
+use std::net::{IpAddr, SocketAddr};
 
-use std::net::IpAddr;
+const GREEN: egui::Color32 = egui::Color32::from_rgb(100, 200, 100);
+const GRAY: egui::Color32 = egui::Color32::from_rgb(150, 150, 150);
+const RED: egui::Color32 = egui::Color32::from_rgb(200, 100, 100);
 
-pub use sonolux_shared::Mode as HostMode;
-
-/// Connection state
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub enum ConnectionState {
-    #[default]
-    Disconnected,
-    Connected,
-    Connecting,
-    Error(String),
-}
-
-/// Commands sent from GUI back to main loop
-#[derive(Debug, Clone)]
-pub enum GuiCommand {
-    Shutdown,
-    /// Connect to device
-    Connect(IpAddr, u16),
-    /// Disconnect from device
-    Disconnect,
-    /// Switch to streaming mode with a visualization effect
-    StartStreaming(EffectType),
-    /// Switch to device effect mode
-    SetDeviceEffect(sonolux_shared::Effect),
-    /// Switch to solid color mode
-    SetSolidColor([u8; 3]),
-    /// Stop the device (idle mode)
-    Stop,
-    /// Update the frequency range for mel filterbank (min, max in Hz)
-    SetFrequencyRange(f32, f32),
-    /// Set device brightness
-    SetBrightness(u8),
-    /// Discover device via mDNS and retarget UDP
-    DiscoverDevice,
-}
-
-/// Events sent from processing loop back to GUI
+/// Events sent from the worker to the GUI
 #[derive(Debug, Clone)]
 pub enum GuiEvent {
     Error(String),
-    /// Connection established
-    Connected,
-    /// Connection closed
-    Disconnected,
-    /// Connection error
-    ConnectionError(String),
-    /// Device discovered via mDNS
-    DeviceDiscovered(IpAddr),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EffectType {
-    Spectrum,
-    Energy,
-    Scroll,
+    Link(LinkStatus),
+    /// Capturing from the named device
+    AudioRunning(String),
+    /// Capture is down and being retried
+    AudioFailed(String),
+    AudioDevices(Vec<InputDevice>),
+    Discovered(Vec<Discovered>),
 }
 
 /// Data frame sent from main loop to GUI for display
@@ -95,10 +61,10 @@ impl EventSender {
     pub fn new(tx: Sender<GuiEvent>, frames: FrameMailbox) -> Self {
         Self { tx, frames }
     }
-    pub fn send(&self, event: GuiEvent) -> Result<(), crossbeam_channel::SendError<GuiEvent>> {
-        let result = self.tx.send(event);
+    /// Events sent after the window has closed are dropped.
+    pub fn send(&self, event: GuiEvent) {
+        let _ = self.tx.send(event);
         self.frames.wake();
-        result
     }
 }
 
@@ -108,212 +74,178 @@ pub struct GuiFrame {
     pub rgb: Vec<[u8; 3]>,
 }
 
-/// GUI configuration
-pub struct GuiConfig<'a> {
-    pub sample_rate: u32,
-    pub min_freq: f32,
-    pub max_freq: f32,
-    pub initial_effect: EffectType,
-    pub control_only: bool,
-    pub cfg: &'a crate::config::Config,
-}
-
 /// Channels for GUI communication
 pub struct GuiChannels {
-    pub data_rx: FrameMailbox,
-    pub cmd_tx: Sender<GuiCommand>,
-    pub event_rx: Receiver<GuiEvent>,
+    pub frames: FrameMailbox,
+    pub commands: Sender<Command>,
+    pub events: Receiver<GuiEvent>,
 }
 
-/// Start the GUI on the current thread (MUST be called from main thread on Linux)
-///
-/// # Arguments
-/// * `channels` - Communication channels for data, commands, and events
-/// * `config` - GUI configuration
-///
-/// # Returns
-/// Result from eframe - this blocks until the window is closed
-pub fn run_gui(channels: GuiChannels, config: GuiConfig) -> Result<(), eframe::Error> {
-    let GuiChannels {
-        data_rx: rx,
-        cmd_tx: tx,
-        event_rx,
-    } = channels;
-    let window_size = if config.control_only {
-        [600.0, 400.0]
+/// Run the GUI until its window is closed (MUST be called from main thread on Linux).
+/// `selection` is the audio input in use, or `None` in control-only mode.
+pub fn run_gui(
+    channels: GuiChannels,
+    config: &Config,
+    selection: Option<Selection>,
+) -> Result<(), eframe::Error> {
+    let control_only = selection.is_none();
+    let (title, window_size) = if control_only {
+        ("LED Strip Control", [600.0, 450.0])
     } else {
-        [800.0, 750.0]
+        ("Audio Reactive LED Visualization", [800.0, 850.0])
     };
-
-    let title = if config.control_only {
-        "LED Strip Control"
-    } else {
-        "Audio Reactive LED Visualization"
-    };
-
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size(window_size)
             .with_title(title),
         ..Default::default()
     };
-
-    let device_ip = config.cfg.device.ip.to_string();
-    let device_port = config.cfg.device.port;
-    let control_only = config.control_only;
-    let initial_effect = config.initial_effect;
-    let min_freq = config.min_freq;
-    let max_freq = config.max_freq;
-    let sample_rate = config.sample_rate as f32;
-
-    let initial_state = config.cfg.control;
-    let device_ip_edit = device_ip.clone();
-    let device_port_edit = device_port.to_string();
-
+    let app = App::new(channels, config, selection);
     eframe::run_native(
         title,
         native_options,
         Box::new(move |cc| {
-            rx.set_context(cc.egui_ctx.clone());
-            Ok(Box::new(App {
-                rx,
-                tx,
-                event_rx,
-                last: None,
-                connection_state: ConnectionState::Disconnected,
-                error_popup: None,
-                host_mode: match initial_state.mode {
-                    sonolux_shared::Mode::Idle => HostMode::Idle,
-                    sonolux_shared::Mode::Streaming => HostMode::Streaming,
-                    sonolux_shared::Mode::Effect => HostMode::Effect,
-                    sonolux_shared::Mode::SolidColor => HostMode::SolidColor,
-                },
-                streaming_effect: initial_effect,
-                min_freq,
-                max_freq,
-                sample_rate,
-                r_points: Vec::new(),
-                g_points: Vec::new(),
-                b_points: Vec::new(),
-                freq_slider_changed: false,
-                control_only,
-                dev_effect: DeviceEffectChoice::from_effect(initial_state.effect),
-                solid_color: initial_state.color,
-                brightness: initial_state.brightness,
-                device_ip,
-                device_ip_edit,
-                device_port,
-                device_port_edit,
-            }))
+            app.frames.set_context(cc.egui_ctx.clone());
+            // Frames and events published before the window existed did not wake it.
+            cc.egui_ctx.request_repaint();
+            Ok(Box::new(app))
         }),
     )
 }
 
+enum AudioState {
+    Starting,
+    Running(String),
+    Failed(String),
+}
+
 struct App {
-    rx: FrameMailbox,
-    tx: Sender<GuiCommand>,
-    event_rx: Receiver<GuiEvent>,
+    frames: FrameMailbox,
+    commands: Sender<Command>,
+    events: Receiver<GuiEvent>,
     last: Option<GuiFrame>,
-    // Connection state
-    connection_state: ConnectionState,
     error_popup: Option<String>,
-    // Host mode
-    host_mode: HostMode,
-    // Streaming mode settings
-    streaming_effect: EffectType,
+    control_only: bool,
+    // Device connection
+    link: LinkStatus,
+    /// Target of the current connection
+    address: SocketAddr,
+    ip_edit: String,
+    port_edit: String,
+    discovering: bool,
+    /// Result of the last search; `None` before the first one
+    discovered: Option<Vec<Discovered>>,
+    // Device controls, sent to the worker as a whole
+    control: Control,
+    /// Color for effects that support one, kept while another effect is selected
+    effect_color: [u8; 3],
+    // Audio
+    audio: AudioState,
+    audio_devices: Vec<InputDevice>,
+    audio_selected: Option<String>,
+    visualization: Visualization,
     min_freq: f32,
     max_freq: f32,
     sample_rate: f32,
-    // Pre-allocated buffers for RGB plot points (reused every frame)
-    r_points: Vec<PlotPoint>,
-    g_points: Vec<PlotPoint>,
-    b_points: Vec<PlotPoint>,
-    // Track if frequency sliders are being dragged
+    /// Slider moved but the new range is not applied yet
     freq_slider_changed: bool,
-    // Control-only mode flag
-    control_only: bool,
-    // Device effect settings
-    dev_effect: DeviceEffectChoice,
-    // Solid color settings
-    solid_color: [u8; 3],
-    // Brightness (applies to all modes)
-    brightness: u8,
-    // Device connection info (editable)
-    device_ip: String,
-    device_ip_edit: String,
-    device_port: u16,
-    device_port_edit: String,
+    // Pre-allocated buffers for RGB plot points (reused every frame)
+    rgb_points: [Vec<PlotPoint>; 3],
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DeviceEffectChoice {
-    Rainbow,
-    Fire,
-    Breathe,
-    SnowSparkle,
-    Twinkle,
-    Cylon,
-    RunningLights,
-}
-
-impl DeviceEffectChoice {
-    fn from_effect(effect: sonolux_shared::Effect) -> Self {
-        match effect {
-            sonolux_shared::Effect::Rainbow => Self::Rainbow,
-            sonolux_shared::Effect::Fire => Self::Fire,
-            sonolux_shared::Effect::Breathe { .. } => Self::Breathe,
-            sonolux_shared::Effect::SnowSparkle { .. } => Self::SnowSparkle,
-            sonolux_shared::Effect::Twinkle => Self::Twinkle,
-            sonolux_shared::Effect::Cylon { .. } => Self::Cylon,
-            sonolux_shared::Effect::RunningLights { .. } => Self::RunningLights,
+impl App {
+    fn new(channels: GuiChannels, config: &Config, selection: Option<Selection>) -> Self {
+        let control = config.control;
+        let control_only = selection.is_none();
+        if !control_only {
+            let _ = channels.commands.send(Command::ListAudioDevices);
+        }
+        Self {
+            frames: channels.frames,
+            commands: channels.commands,
+            events: channels.events,
+            last: None,
+            error_popup: None,
+            control_only,
+            link: LinkStatus::Disconnected,
+            address: SocketAddr::new(config.device.ip, config.device.port),
+            ip_edit: config.device.ip.to_string(),
+            port_edit: config.device.port.to_string(),
+            discovering: false,
+            discovered: None,
+            effect_color: control.effect.color().unwrap_or(control.color),
+            control,
+            audio: AudioState::Starting,
+            audio_devices: Vec::new(),
+            audio_selected: selection.and_then(|s| s.device),
+            visualization: config.dsp.default_effect,
+            min_freq: config.dsp.min_frequency,
+            max_freq: config.dsp.max_frequency,
+            sample_rate: config.audio.mic_rate as f32,
+            freq_slider_changed: false,
+            rgb_points: Default::default(),
         }
     }
 
-    fn to_sonolux_shared(self, color: [u8; 3]) -> sonolux_shared::Effect {
-        match self {
-            DeviceEffectChoice::Rainbow => sonolux_shared::Effect::Rainbow,
-            DeviceEffectChoice::Fire => sonolux_shared::Effect::Fire,
-            DeviceEffectChoice::Breathe => sonolux_shared::Effect::Breathe { color },
-            DeviceEffectChoice::SnowSparkle => sonolux_shared::Effect::SnowSparkle { color },
-            DeviceEffectChoice::Twinkle => sonolux_shared::Effect::Twinkle,
-            DeviceEffectChoice::Cylon => sonolux_shared::Effect::Cylon { color },
-            DeviceEffectChoice::RunningLights => sonolux_shared::Effect::RunningLights { color },
+    fn handle(&mut self, event: GuiEvent) {
+        match event {
+            GuiEvent::Error(message) => self.error_popup = Some(message),
+            GuiEvent::Link(status) => {
+                if let LinkStatus::Failed(reason) = &status {
+                    self.error_popup = Some(reason.clone());
+                }
+                self.link = status;
+            }
+            GuiEvent::AudioRunning(name) => self.audio = AudioState::Running(name),
+            GuiEvent::AudioFailed(reason) => self.audio = AudioState::Failed(reason),
+            GuiEvent::AudioDevices(devices) => self.audio_devices = devices,
+            GuiEvent::Discovered(devices) => {
+                self.discovering = false;
+                if let [only] = devices.as_slice() {
+                    self.fill_address(only.address);
+                }
+                self.discovered = Some(devices);
+            }
         }
+    }
+
+    fn fill_address(&mut self, address: SocketAddr) {
+        self.ip_edit = address.ip().to_string();
+        self.port_edit = address.port().to_string();
+    }
+
+    fn send(&mut self, command: Command) {
+        if self.commands.send(command).is_err() {
+            self.error_popup =
+                Some("Processing worker has stopped; restart the application".into());
+        }
+    }
+
+    fn connect(&mut self) {
+        let Ok(ip) = self.ip_edit.trim().parse::<IpAddr>() else {
+            self.error_popup = Some(format!("Invalid IP address: {}", self.ip_edit));
+            return;
+        };
+        let Ok(port) = self.port_edit.trim().parse::<u16>() else {
+            self.error_popup = Some(format!("Invalid port: {}", self.port_edit));
+            return;
+        };
+        self.address = SocketAddr::new(ip, port);
+        self.link = LinkStatus::Connecting;
+        self.send(Command::Connect(self.address));
     }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = root_ui.ctx().clone();
-        // Check for new data
-        if let Some(frame) = self.rx.take() {
+        if let Some(frame) = self.frames.take() {
             self.last = Some(frame);
         }
-
-        // Check for events from processing loop
-        while let Ok(event) = self.event_rx.try_recv() {
-            match event {
-                GuiEvent::Error(msg) => self.error_popup = Some(msg),
-                GuiEvent::Connected => {
-                    self.connection_state = ConnectionState::Connected;
-                    tracing::info!("Connected to device");
-                }
-                GuiEvent::Disconnected => {
-                    self.connection_state = ConnectionState::Disconnected;
-                    tracing::info!("Disconnected from device");
-                }
-                GuiEvent::ConnectionError(msg) => {
-                    self.connection_state = ConnectionState::Error(msg.clone());
-                    self.error_popup = Some(msg);
-                }
-                GuiEvent::DeviceDiscovered(ip) => {
-                    self.device_ip_edit = ip.to_string();
-                    tracing::info!(%ip, "Device discovered");
-                }
-            }
+        while let Ok(event) = self.events.try_recv() {
+            self.handle(event);
         }
 
-        // Show error popup if there's one
         if let Some(error_msg) = self.error_popup.clone() {
             egui::Window::new("Error")
                 .collapsible(false)
@@ -334,72 +266,103 @@ impl eframe::App for App {
     }
 }
 
+/// A button that stays highlighted while its option is active.
+fn option_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let button = if active {
+        egui::Button::new(egui::RichText::new(label).color(egui::Color32::BLACK)).fill(GREEN)
+    } else {
+        egui::Button::new(label).fill(egui::Color32::from_gray(60))
+    };
+    ui.add(button.min_size(egui::vec2(85.0, 28.0))).clicked()
+}
+
+fn color_picker(ui: &mut egui::Ui, color: &mut [u8; 3]) -> bool {
+    ui.horizontal(|ui| {
+        ui.label("Color:");
+        ui.color_edit_button_srgb(color).changed()
+    })
+    .inner
+}
+
+fn section(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(10.0);
+    ui.separator();
+    ui.heading(title);
+}
+
 impl App {
     fn render_scrolled(&mut self, ui: &mut egui::Ui) -> (f32, f32) {
         let output = egui::ScrollArea::vertical().show(ui, |ui| {
             if self.control_only {
-                self.render_control_only_ui(ui);
+                ui.heading("LED Strip Control");
             } else {
-                self.render_full_ui(ui);
+                ui.heading("Audio Reactive LED Visualization");
+                self.render_audio(ui);
             }
+            self.render_connection(ui);
+            self.render_controls(ui);
         });
         (output.inner_rect.height(), output.content_size.y)
     }
-    fn send(&mut self, command: GuiCommand) {
-        if matches!(command, GuiCommand::Connect(..)) {
-            self.connection_state = ConnectionState::Connecting;
-        }
-        if self.tx.send(command).is_err() {
-            self.error_popup = Some("Processing worker is unavailable".into());
-            self.connection_state = ConnectionState::Error("Worker stopped".into());
-        }
-    }
 
-    fn render_control_only_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("LED Strip Control");
-        ui.label(format!("Device: {}:{}", self.device_ip, self.device_port));
-        ui.separator();
-
-        self.render_device_control_panel(ui);
-    }
-
-    fn render_full_ui(&mut self, ui: &mut egui::Ui) {
-        // Status bar at top
+    fn render_audio(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Audio Input");
+        let mut choice = self.audio_selected.clone();
         ui.horizontal(|ui| {
-            ui.heading("Audio Reactive LED Visualization");
-            ui.label(format!("Device: {}:{}", self.device_ip, self.device_port));
+            const DEFAULT: &str = "System default";
+            let selected = match &self.audio_selected {
+                None => DEFAULT,
+                Some(id) => self
+                    .audio_devices
+                    .iter()
+                    .find(|device| device.id == *id)
+                    .map_or(id.as_str(), |device| device.label.as_str()),
+            };
+            egui::ComboBox::from_id_salt("audio_input")
+                .selected_text(selected)
+                .width(350.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut choice, None, DEFAULT);
+                    for device in &self.audio_devices {
+                        ui.selectable_value(&mut choice, Some(device.id.clone()), &device.label);
+                    }
+                });
+            if ui.button("Refresh").clicked() {
+                self.send(Command::ListAudioDevices);
+            }
         });
+        if choice != self.audio_selected {
+            self.audio_selected.clone_from(&choice);
+            self.audio = AudioState::Starting;
+            self.send(Command::SelectAudioDevice(choice));
+        }
+        match &self.audio {
+            AudioState::Starting => ui.colored_label(GRAY, "Starting…"),
+            AudioState::Running(name) => ui.colored_label(GREEN, format!("Capturing: {name}")),
+            AudioState::Failed(reason) => ui.colored_label(RED, format!("Retrying: {reason}")),
+        };
 
-        ui.separator();
-
-        // Audio visualization section (only if data available)
         if self.last.is_some() {
-            self.render_audio_visualization(ui);
+            self.render_plots(ui);
         } else {
             ui.label("Waiting for audio data...");
-            ui.separator();
         }
-
-        // Device control panel (always visible)
-        ui.heading("Device Control");
-        self.render_device_control_panel(ui);
+        self.render_frequency_range(ui);
     }
 
-    fn render_audio_visualization(&mut self, ui: &mut egui::Ui) {
-        let fr = self.last.as_ref().unwrap();
+    fn render_plots(&mut self, ui: &mut egui::Ui) {
+        let Some(frame) = &self.last else { return };
 
-        // Mel filterbank plot with frequency X-axis
         ui.heading("Filterbank Output");
-
-        let mel_points: PlotPoints = fr
+        let mel_points: PlotPoints = frame
             .mel
             .iter()
-            .zip(&fr.centers)
+            .zip(&frame.centers)
             .map(|(v, f)| [*f as f64, *v as f64])
             .collect();
-
         Plot::new("mel_plot")
-            .height(200.0)
+            .height(180.0)
             .include_y(-0.1)
             .include_y(1.2)
             .show(ui, |plot_ui| {
@@ -407,363 +370,306 @@ impl App {
                     Line::new("mel", mel_points).color(egui::Color32::from_rgb(30, 144, 255)),
                 );
             });
-
         ui.add_space(10.0);
 
-        // RGB visualization plot
         ui.heading("Visualization Output");
-
-        // Reuse pre-allocated buffers
-        self.r_points.clear();
-        self.g_points.clear();
-        self.b_points.clear();
-
-        for (i, px) in fr.rgb.iter().enumerate() {
-            let x = (i + 1) as f64;
-            self.r_points.push(PlotPoint::new(x, px[0] as f64));
-            self.g_points.push(PlotPoint::new(x, px[1] as f64));
-            self.b_points.push(PlotPoint::new(x, px[2] as f64));
+        for (channel, points) in self.rgb_points.iter_mut().enumerate() {
+            points.clear();
+            points.extend(
+                frame
+                    .rgb
+                    .iter()
+                    .enumerate()
+                    .map(|(i, px)| PlotPoint::new((i + 1) as f64, f64::from(px[channel]))),
+            );
         }
-
+        let lines = [("R", 255, 30, 30), ("G", 30, 255, 30), ("B", 30, 30, 255)];
         Plot::new("rgb_plot")
-            .height(200.0)
+            .height(180.0)
             .include_y(-5.0)
             .include_y(260.0)
             .show(ui, |plot_ui| {
-                // Red channel - matching Python: (255, 30, 30, 200)
-                plot_ui.line(
-                    Line::new("R", &self.r_points[..])
-                        .color(egui::Color32::from_rgba_unmultiplied(255, 30, 30, 200))
-                        .width(3.0_f32),
-                );
-                // Green channel - matching Python: (30, 255, 30, 200)
-                plot_ui.line(
-                    Line::new("G", &self.g_points[..])
-                        .color(egui::Color32::from_rgba_unmultiplied(30, 255, 30, 200))
-                        .width(3.0_f32),
-                );
-                // Blue channel - matching Python: (30, 30, 255, 200)
-                plot_ui.line(
-                    Line::new("B", &self.b_points[..])
-                        .color(egui::Color32::from_rgba_unmultiplied(30, 30, 255, 200))
-                        .width(3.0_f32),
-                );
+                for ((name, r, g, b), points) in lines.into_iter().zip(&self.rgb_points) {
+                    plot_ui.line(
+                        Line::new(name, &points[..])
+                            .color(egui::Color32::from_rgba_unmultiplied(r, g, b, 200))
+                            .width(3.0_f32),
+                    );
+                }
             });
-
-        ui.add_space(15.0);
-        ui.separator();
-
-        // Frequency range controls
-        ui.heading("Frequency Range");
-        ui.label(format!(
-            "Current range: {:.0} - {:.0} Hz",
-            self.min_freq, self.max_freq
-        ));
-
-        let mut dragging = false;
-        ui.horizontal(|ui| {
-            let max = self.max_freq - 1.0;
-            let response = ui.add(egui::Slider::new(&mut self.min_freq, 0.0..=max).text("Min Hz"));
-            self.freq_slider_changed |= response.changed();
-            dragging |= response.dragged();
-        });
-        ui.horizontal(|ui| {
-            let min = self.min_freq + 1.0;
-            let response = ui.add(
-                egui::Slider::new(&mut self.max_freq, min..=self.sample_rate / 2.0).text("Max Hz"),
-            );
-            self.freq_slider_changed |= response.changed();
-            dragging |= response.dragged();
-        });
-        if self.freq_slider_changed && !dragging {
-            self.send(GuiCommand::SetFrequencyRange(self.min_freq, self.max_freq));
-            self.freq_slider_changed = false;
-        }
-        ui.separator();
     }
 
-    fn render_device_control_panel(&mut self, ui: &mut egui::Ui) {
-        // Device connection settings
-        ui.heading("Device Connection");
+    fn render_frequency_range(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Frequency Range");
+        let mut dragging = false;
+        let mut slider = |ui: &mut egui::Ui, value: &mut f32, range, text| {
+            let response = ui.add(egui::Slider::new(value, range).text(text));
+            dragging |= response.dragged();
+            response.changed()
+        };
+        let max = self.max_freq - 1.0;
+        let mut changed = slider(ui, &mut self.min_freq, 0.0..=max, "Min Hz");
+        let min = self.min_freq + 1.0;
+        let nyquist = self.sample_rate / 2.0;
+        changed |= slider(ui, &mut self.max_freq, min..=nyquist, "Max Hz");
+        self.freq_slider_changed |= changed;
+        // A new range restarts the analysis, so wait until the slider is released.
+        if self.freq_slider_changed && !dragging {
+            self.freq_slider_changed = false;
+            self.send(Command::SetFrequencyRange(self.min_freq, self.max_freq));
+        }
+    }
 
-        // Connection status indicator
+    fn render_connection(&mut self, ui: &mut egui::Ui) {
+        section(ui, "Device Connection");
+        let address = self.address;
         ui.horizontal(|ui| {
-            let (status_text, status_color) = match &self.connection_state {
-                ConnectionState::Connected => ("Connected", egui::Color32::from_rgb(100, 200, 100)),
-                ConnectionState::Connecting => ("Connecting…", egui::Color32::YELLOW),
-                ConnectionState::Disconnected => {
-                    ("Disconnected", egui::Color32::from_rgb(150, 150, 150))
-                }
-                ConnectionState::Error(_) => ("Error", egui::Color32::from_rgb(200, 100, 100)),
-            };
             ui.label("Status:");
-            ui.colored_label(status_color, status_text);
-            if self.connection_state == ConnectionState::Connected {
-                ui.label(format!("({}:{})", self.device_ip, self.device_port));
+            match &self.link {
+                LinkStatus::Connected => ui.colored_label(GREEN, format!("Connected to {address}")),
+                LinkStatus::Connecting => ui.colored_label(egui::Color32::YELLOW, "Connecting…"),
+                LinkStatus::Retrying(reason) => {
+                    ui.colored_label(egui::Color32::YELLOW, format!("Reconnecting: {reason}"))
+                }
+                LinkStatus::Disconnected => ui.colored_label(GRAY, "Disconnected"),
+                LinkStatus::Failed(reason) => ui.colored_label(RED, reason),
             }
         });
 
-        ui.add_space(5.0);
-
-        // IP/Port inputs and Connect/Disconnect button
-        let is_connected = self.connection_state == ConnectionState::Connected;
-
+        let active = matches!(
+            self.link,
+            LinkStatus::Connected | LinkStatus::Connecting | LinkStatus::Retrying(_)
+        );
         ui.horizontal(|ui| {
-            ui.label("IP:");
-            ui.add_enabled(
-                !is_connected,
-                egui::TextEdit::singleline(&mut self.device_ip_edit).desired_width(120.0),
-            );
-            ui.label("Port:");
-            ui.add_enabled(
-                !is_connected,
-                egui::TextEdit::singleline(&mut self.device_port_edit).desired_width(60.0),
-            );
-
-            if is_connected {
-                if ui.button("Disconnect").clicked() {
-                    self.send(GuiCommand::Disconnect);
+            for (label, text, width) in [
+                ("IP:", &mut self.ip_edit, 120.0),
+                ("Port:", &mut self.port_edit, 60.0),
+            ] {
+                ui.label(label);
+                let edit = egui::TextEdit::singleline(text).desired_width(width);
+                ui.add_enabled(!active, edit);
+            }
+            if !active {
+                if ui.button("Connect").clicked() {
+                    self.connect();
                 }
-            } else if ui
-                .add_enabled(
-                    self.connection_state != ConnectionState::Connecting,
-                    egui::Button::new("Connect"),
-                )
+            } else if ui.button("Disconnect").clicked() {
+                self.send(Command::Disconnect);
+            }
+            let search = egui::Button::new("Search network");
+            if ui
+                .add_enabled(!active && !self.discovering, search)
                 .clicked()
             {
-                match (
-                    self.device_ip_edit.parse::<IpAddr>(),
-                    self.device_port_edit.parse::<u16>(),
-                ) {
-                    (Ok(ip), Ok(port)) => {
-                        self.device_ip = self.device_ip_edit.clone();
-                        self.device_port = port;
-                        self.send(GuiCommand::Connect(ip, port));
-                    }
-                    (Err(_), _) => {
-                        self.error_popup =
-                            Some(format!("Invalid IP address: {}", self.device_ip_edit));
-                    }
-                    (_, Err(_)) => {
-                        self.error_popup = Some(format!("Invalid port: {}", self.device_port_edit));
+                self.discovering = true;
+                self.send(Command::DiscoverDevices);
+            }
+            if self.discovering {
+                ui.spinner();
+            }
+        });
+
+        let mut chosen = None;
+        match &self.discovered {
+            Some(devices) if devices.is_empty() => {
+                ui.label("No devices found.");
+            }
+            Some(devices) if !active => {
+                for device in devices {
+                    let label = format!("{} ({})", device.name, device.address);
+                    let selected = self.ip_edit == device.address.ip().to_string()
+                        && self.port_edit == device.address.port().to_string();
+                    if ui.selectable_label(selected, label).clicked() {
+                        chosen = Some(device.address);
                     }
                 }
             }
-        });
+            _ => {}
+        }
+        if let Some(address) = chosen {
+            self.fill_address(address);
+        }
+    }
 
-        ui.add_space(5.0);
-        ui.add_enabled_ui(!is_connected, |ui| {
-            if ui.button("Discover via mDNS").clicked() {
-                self.send(GuiCommand::DiscoverDevice);
-            }
-        });
+    fn render_controls(&mut self, ui: &mut egui::Ui) {
+        let mut control = self.control;
 
-        ui.add_space(10.0);
-        ui.separator();
-
-        // Mode selection
-        ui.heading("Mode");
+        section(ui, "Mode");
         ui.horizontal(|ui| {
-            let mode_button =
-                |ui: &mut egui::Ui, label: &str, mode: HostMode, current: HostMode| -> bool {
-                    let is_active = current == mode;
-                    let button = if is_active {
-                        egui::Button::new(egui::RichText::new(label).color(egui::Color32::BLACK))
-                            .fill(egui::Color32::from_rgb(100, 200, 100))
-                    } else {
-                        egui::Button::new(label).fill(egui::Color32::from_gray(60))
-                    };
-                    ui.add(button.min_size(egui::vec2(90.0, 30.0))).clicked()
-                };
-
-            if mode_button(ui, "Solid", HostMode::SolidColor, self.host_mode) {
-                self.host_mode = HostMode::SolidColor;
-                self.send(GuiCommand::SetSolidColor(self.solid_color));
-            }
-            if mode_button(ui, "Effect", HostMode::Effect, self.host_mode) {
-                self.host_mode = HostMode::Effect;
-                let eff = self.dev_effect.to_sonolux_shared(self.solid_color);
-                self.send(GuiCommand::SetDeviceEffect(eff));
-            }
-            if !self.control_only && mode_button(ui, "Stream", HostMode::Streaming, self.host_mode)
-            {
-                self.host_mode = HostMode::Streaming;
-                self.send(GuiCommand::StartStreaming(self.streaming_effect));
-            }
-            if mode_button(ui, "Stop", HostMode::Idle, self.host_mode) {
-                self.host_mode = HostMode::Idle;
-                self.send(GuiCommand::Stop);
-            }
-        });
-
-        ui.add_space(10.0);
-        ui.separator();
-
-        // Mode-specific settings
-        match self.host_mode {
-            HostMode::SolidColor => {
-                ui.heading("Solid Color");
-                ui.horizontal(|ui| {
-                    ui.label("R:");
-                    let mut r = self.solid_color[0] as i32;
-                    if ui.add(egui::Slider::new(&mut r, 0..=255)).changed() {
-                        self.solid_color[0] = r as u8;
-                        self.send(GuiCommand::SetSolidColor(self.solid_color));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("G:");
-                    let mut g = self.solid_color[1] as i32;
-                    if ui.add(egui::Slider::new(&mut g, 0..=255)).changed() {
-                        self.solid_color[1] = g as u8;
-                        self.send(GuiCommand::SetSolidColor(self.solid_color));
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.label("B:");
-                    let mut b = self.solid_color[2] as i32;
-                    if ui.add(egui::Slider::new(&mut b, 0..=255)).changed() {
-                        self.solid_color[2] = b as u8;
-                        self.send(GuiCommand::SetSolidColor(self.solid_color));
-                    }
-                });
-                let color_preview = egui::Color32::from_rgb(
-                    self.solid_color[0],
-                    self.solid_color[1],
-                    self.solid_color[2],
-                );
-                ui.horizontal(|ui| {
-                    ui.label("Preview:");
-                    ui.colored_label(color_preview, "███████");
-                });
-            }
-            HostMode::Effect => {
-                ui.heading("Device Effect");
-                let old_effect = self.dev_effect;
-                egui::ComboBox::from_label("Effect")
-                    .selected_text(format!("{:?}", self.dev_effect))
-                    .show_ui(ui, |ui| {
-                        for opt in [
-                            DeviceEffectChoice::Rainbow,
-                            DeviceEffectChoice::Fire,
-                            DeviceEffectChoice::Breathe,
-                            DeviceEffectChoice::SnowSparkle,
-                            DeviceEffectChoice::Twinkle,
-                            DeviceEffectChoice::Cylon,
-                            DeviceEffectChoice::RunningLights,
-                        ] {
-                            ui.selectable_value(&mut self.dev_effect, opt, format!("{:?}", opt));
-                        }
-                    });
-                if self.dev_effect != old_effect {
-                    let eff = self.dev_effect.to_sonolux_shared(self.solid_color);
-                    self.send(GuiCommand::SetDeviceEffect(eff));
+            for (label, mode) in [
+                ("Solid", Mode::SolidColor),
+                ("Effect", Mode::Effect),
+                ("Stream", Mode::Streaming),
+                ("Stop", Mode::Idle),
+            ] {
+                if mode == Mode::Streaming && self.control_only {
+                    continue;
+                }
+                if option_button(ui, label, control.mode == mode) {
+                    control.mode = mode;
                 }
             }
-            HostMode::Streaming => {
-                ui.heading("Audio Streaming");
-                ui.label("Visualization effect:");
-                ui.horizontal(|ui| {
-                    for (label, effect) in [
-                        ("Spectrum", EffectType::Spectrum),
-                        ("Energy", EffectType::Energy),
-                        ("Scroll", EffectType::Scroll),
-                    ] {
-                        let is_active = self.streaming_effect == effect;
-                        let button = if is_active {
-                            egui::Button::new(
-                                egui::RichText::new(label).color(egui::Color32::BLACK),
-                            )
-                            .fill(egui::Color32::from_rgb(100, 200, 100))
-                        } else {
-                            egui::Button::new(label).fill(egui::Color32::from_gray(60))
-                        };
-                        if ui.add(button.min_size(egui::vec2(80.0, 25.0))).clicked() {
-                            self.streaming_effect = effect;
-                            self.send(GuiCommand::StartStreaming(effect));
-                        }
-                    }
-                });
+        });
+        ui.add_space(5.0);
+        match control.mode {
+            Mode::SolidColor => {
+                color_picker(ui, &mut control.color);
             }
-            HostMode::Idle => {
-                ui.heading("Stopped");
+            Mode::Effect => {
+                self.render_effect(ui, &mut control);
+            }
+            Mode::Streaming => self.render_visualization(ui),
+            Mode::Idle => {
                 ui.label("Device is idle (LEDs off)");
             }
         }
 
-        ui.add_space(10.0);
-        ui.separator();
+        section(ui, "Brightness");
+        ui.add(egui::Slider::new(&mut control.brightness, 0..=255));
+        ui.checkbox(
+            &mut control.standalone,
+            "Keep running without this computer",
+        )
+        .on_hover_text(
+            "Solid colors and device effects continue after disconnecting \
+                 and resume when the strip is powered on again",
+        );
 
-        // Brightness (applies to all modes)
-        ui.heading("Brightness");
+        if control != self.control {
+            self.control = control;
+            self.send(Command::SetControl(control));
+        }
+    }
+
+    fn render_effect(&mut self, ui: &mut egui::Ui, control: &mut Control) {
+        let color = self.effect_color;
+        let options = [
+            ("Rainbow", Effect::Rainbow),
+            ("Fire", Effect::Fire),
+            ("Breathe", Effect::Breathe { color }),
+            ("Snow sparkle", Effect::SnowSparkle { color }),
+            ("Twinkle", Effect::Twinkle),
+            ("Cylon", Effect::Cylon { color }),
+            ("Running lights", Effect::RunningLights { color }),
+        ];
+        let current = options
+            .iter()
+            .find(|(_, effect)| *effect == control.effect)
+            .map_or("", |(name, _)| *name);
+        egui::ComboBox::from_label("Effect")
+            .selected_text(current)
+            .show_ui(ui, |ui| {
+                for (name, effect) in options {
+                    ui.selectable_value(&mut control.effect, effect, name);
+                }
+            });
+        if control.effect.color().is_some() && color_picker(ui, &mut self.effect_color) {
+            control.effect = control.effect.with_color(self.effect_color);
+        }
+    }
+
+    fn render_visualization(&mut self, ui: &mut egui::Ui) {
+        let mut chosen = None;
         ui.horizontal(|ui| {
-            let mut b = self.brightness as i32;
-            if ui
-                .add(egui::Slider::new(&mut b, 0..=255).show_value(true))
-                .changed()
-            {
-                self.brightness = b as u8;
-                self.send(GuiCommand::SetBrightness(self.brightness));
+            for (label, effect) in [
+                ("Spectrum", Visualization::Spectrum),
+                ("Energy", Visualization::Energy),
+                ("Scroll", Visualization::Scroll),
+            ] {
+                if option_button(ui, label, self.visualization == effect) {
+                    chosen = Some(effect);
+                }
             }
         });
+        if let Some(effect) = chosen {
+            self.visualization = effect;
+            self.send(Command::SetVisualization(effect));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app(control_only: bool) -> (App, Receiver<Command>, Sender<GuiEvent>) {
+        let (commands, command_rx) = crossbeam_channel::unbounded();
+        let (event_tx, events) = crossbeam_channel::unbounded();
+        let channels = GuiChannels {
+            frames: FrameMailbox::default(),
+            commands,
+            events,
+        };
+        let selection = (!control_only).then(Selection::default);
+        let mut app = App::new(channels, &Config::default(), selection);
+        app.last = Some(GuiFrame {
+            mel: vec![0.; 24],
+            centers: vec![200.; 24],
+            rgb: vec![[0; 3]; 60],
+        });
+        (app, command_rx, event_tx)
+    }
+
+    fn render(app: &mut App, events: Vec<egui::Event>, ctx: &egui::Context) -> (f32, f32) {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(600., 300.),
+            )),
+            events,
+            ..Default::default()
+        };
+        let mut sizes = (0.0, 0.0);
+        let mut output = ctx.run_ui(input, |root| {
+            egui::CentralPanel::default().show(root, |ui| {
+                sizes = app.render_scrolled(ui);
+                assert!(ui.min_rect().bottom() <= 300.);
+            });
+        });
+        output.textures_delta.clear();
+        sizes
+    }
+
     #[test]
     fn panels_scroll_inside_small_viewports() {
-        let (tx, _) = crossbeam_channel::unbounded();
-        let (_, event_rx) = crossbeam_channel::unbounded();
-        let mut app = App {
-            rx: FrameMailbox::default(),
-            tx,
-            event_rx,
-            last: Some(GuiFrame {
-                mel: vec![0.; 24],
-                centers: vec![200.; 24],
-                rgb: vec![[0; 3]; 60],
-            }),
-            connection_state: ConnectionState::Disconnected,
-            error_popup: None,
-            host_mode: HostMode::SolidColor,
-            streaming_effect: EffectType::Spectrum,
-            min_freq: 200.,
-            max_freq: 12000.,
-            sample_rate: 48000.,
-            r_points: vec![],
-            g_points: vec![],
-            b_points: vec![],
-            freq_slider_changed: false,
-            control_only: false,
-            dev_effect: DeviceEffectChoice::Rainbow,
-            solid_color: [255, 0, 0],
-            brightness: 255,
-            device_ip: "127.0.0.1".into(),
-            device_ip_edit: "127.0.0.1".into(),
-            device_port: 7777,
-            device_port_edit: "7777".into(),
-        };
         for control_only in [false, true] {
-            app.control_only = control_only;
-            let ctx = egui::Context::default();
-            let input = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(600., 300.),
-                )),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |root| {
-                egui::CentralPanel::default().show(root, |ui| {
-                    let (viewport, content) = app.render_scrolled(ui);
-                    assert!(viewport <= 300.);
-                    assert!(content > viewport, "long controls should be scrollable");
-                    assert!(ui.min_rect().bottom() <= 300.);
-                });
-            });
-            output.textures_delta.clear();
+            let (mut app, ..) = app(control_only);
+            for mode in [Mode::SolidColor, Mode::Effect, Mode::Streaming, Mode::Idle] {
+                app.control.mode = mode;
+                let (viewport, content) = render(&mut app, vec![], &egui::Context::default());
+                assert!(viewport <= 300.);
+                assert!(content > viewport, "long controls should be scrollable");
+            }
         }
+    }
+
+    #[test]
+    fn rendering_alone_sends_no_commands() {
+        let (mut app, commands, _events) = app(false);
+        assert!(matches!(commands.try_recv(), Ok(Command::ListAudioDevices)));
+        let ctx = egui::Context::default();
+        for mode in [Mode::SolidColor, Mode::Effect, Mode::Streaming, Mode::Idle] {
+            app.control.mode = mode;
+            for _ in 0..3 {
+                render(&mut app, vec![], &ctx);
+            }
+        }
+        assert!(commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn discovery_fills_the_address_only_when_unambiguous() {
+        let device = |last: u8| Discovered {
+            name: format!("sonolux-{last}"),
+            address: SocketAddr::from(([192, 0, 2, last], 7000 + u16::from(last))),
+        };
+        let (mut app, ..) = app(true);
+        let before = app.ip_edit.clone();
+        app.discovering = true;
+        app.handle(GuiEvent::Discovered(vec![device(1), device(2)]));
+        assert_eq!((app.discovering, &app.ip_edit), (false, &before));
+        app.handle(GuiEvent::Discovered(vec![device(3)]));
+        assert_eq!(app.ip_edit, "192.0.2.3");
+        assert_eq!(app.port_edit, "7003");
     }
 }

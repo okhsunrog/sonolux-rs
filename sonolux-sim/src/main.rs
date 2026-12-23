@@ -4,7 +4,7 @@ use eframe::egui;
 use sonolux_sim::{server, strip::EguiStrip};
 #[derive(Parser)]
 struct Cli {
-    #[arg(long, default_value_t = 7777)]
+    #[arg(long, default_value_t = sonolux_shared::protocol::UDP_PORT)]
     port: u16,
     #[arg(long,default_value_t=60,value_parser=clap::value_parser!(u16).range(1..=480))]
     pixels: u16,
@@ -13,7 +13,9 @@ struct Cli {
 }
 fn main() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
+        )
         .init();
     let cli = Cli::parse();
     let strip = EguiStrip::new(usize::from(cli.pixels));

@@ -4,16 +4,21 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 use serde::{Deserialize, Serialize};
+use sonolux_shared::{Effect, Mode, protocol::State};
 
 /// Simple LED strip control application with GUI
 #[derive(Parser, Debug)]
+#[command(args_conflicts_with_subcommands = true)]
 pub struct Cli {
-    /// Audio backend (Linux: pipewire preferred, alsa fallback)
+    #[command(subcommand)]
+    pub command: Option<Command>,
+    /// Audio backend for this run (Linux: pipewire preferred, alsa fallback)
     #[arg(long)]
     pub audio_backend: Option<String>,
-    /// Unique input name substring or #index from --list-audio-devices
+    /// Audio input for this run: device id, unique part of its name, or #index
+    /// from --list-audio-devices
     #[arg(long)]
     pub audio_device: Option<String>,
     #[arg(long)]
@@ -27,6 +32,29 @@ pub struct Cli {
     pub control_only: bool,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Configure the Wi-Fi network of a device connected over USB
+    Wifi(WifiArgs),
+}
+
+/// The password is asked for interactively, or taken from the
+/// SONOLUX_WIFI_PASSWORD environment variable, so it does not end up in the
+/// shell history or the process list.
+#[derive(Args, Debug)]
+pub struct WifiArgs {
+    /// Network name. Without it, only the current status is shown
+    #[arg(long, conflicts_with = "clear")]
+    pub ssid: Option<String>,
+    /// Forget the stored network and use the one built into the firmware
+    #[arg(long)]
+    pub clear: bool,
+    /// Serial port, e.g. /dev/ttyACM0. Detected automatically when only one
+    /// matching device is connected
+    #[arg(long)]
+    pub port: Option<String>,
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct Config {
     pub device: Device,
@@ -35,7 +63,56 @@ pub struct Config {
     #[serde(default)]
     pub dsp: Dsp,
     #[serde(default)]
-    pub control: sonolux_shared::protocol::State,
+    pub control: Control,
+}
+
+/// Saved device controls. Separate from the wire format, so that protocol
+/// changes cannot make existing configuration files unreadable.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[serde(default)]
+pub struct Control {
+    pub mode: Mode,
+    pub color: [u8; 3],
+    pub brightness: u8,
+    /// Keep effects and solid colors running without this computer.
+    pub standalone: bool,
+    pub effect: Effect,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        let state = State::default();
+        Self {
+            mode: state.mode,
+            color: state.color,
+            brightness: state.brightness,
+            standalone: state.standalone,
+            effect: state.effect,
+        }
+    }
+}
+
+impl Control {
+    pub fn state(self, pixels: u16) -> State {
+        State {
+            mode: self.mode,
+            effect: self.effect,
+            color: self.color,
+            brightness: self.brightness,
+            pixels,
+            standalone: self.standalone,
+        }
+    }
+}
+
+/// Audio-reactive effect rendered by the host.
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Visualization {
+    #[default]
+    Spectrum,
+    Energy,
+    Scroll,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -59,6 +136,12 @@ pub struct Audio {
     pub rolling_history: u32,
     #[serde(default = "default_min_volume_threshold")]
     pub min_volume_threshold: f32,
+    /// Audio backend; automatic when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    /// Input device id; the system default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -69,16 +152,14 @@ pub struct Dsp {
     pub min_frequency: f32,
     #[serde(default = "default_max_frequency")]
     pub max_frequency: f32,
-    #[serde(default = "default_effect")]
-    pub default_effect: String,
+    #[serde(default)]
+    pub default_effect: Visualization,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct DerivedConfig {
     pub samples_per_frame: usize,
     pub frame_period: Duration,
-    #[allow(dead_code)]
-    pub max_led_fps: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -111,17 +192,13 @@ fn default_max_frequency() -> f32 {
     12000.0
 }
 
-fn default_effect() -> String {
-    "spectrum".to_string()
-}
-
 impl Default for Dsp {
     fn default() -> Self {
         Self {
             n_fft_bins: default_n_fft_bins(),
             min_frequency: default_min_frequency(),
             max_frequency: default_max_frequency(),
-            default_effect: default_effect(),
+            default_effect: Visualization::default(),
         }
     }
 }
@@ -140,11 +217,13 @@ impl Default for Config {
             audio: Audio {
                 mic_rate: 48000,
                 fps: 60,
-                rolling_history: 2,
-                min_volume_threshold: 1e-7,
+                rolling_history: default_rolling_history(),
+                min_volume_threshold: default_min_volume_threshold(),
+                backend: None,
+                device: None,
             },
             dsp: Dsp::default(),
-            control: sonolux_shared::protocol::State::default(),
+            control: Control::default(),
         }
     }
 }
@@ -207,7 +286,7 @@ pub fn derive(cfg: &Config) -> Result<DerivedConfig> {
         bail!("n_pixels must be >= 2");
     }
 
-    let max_pixels = sonolux_shared::MAX_PIXEL_BYTES / 3;
+    let max_pixels = sonolux_shared::protocol::MAX_PIXELS;
     if cfg.led.n_pixels as usize > max_pixels {
         bail!(
             "n_pixels ({}) exceeds the single-frame transport limit ({})",
@@ -296,7 +375,6 @@ pub fn derive(cfg: &Config) -> Result<DerivedConfig> {
     Ok(DerivedConfig {
         samples_per_frame,
         frame_period,
-        max_led_fps,
     })
 }
 
@@ -340,7 +418,7 @@ mod tests {
         assert_invalid(Config::default(), |cfg| cfg.led.n_pixels = 1, ">= 2");
         assert_invalid(
             Config::default(),
-            |cfg| cfg.led.n_pixels = (sonolux_shared::MAX_PIXEL_BYTES / 3 + 1) as u16,
+            |cfg| cfg.led.n_pixels = (sonolux_shared::protocol::MAX_PIXELS + 1) as u16,
             "transport limit",
         );
     }
@@ -357,6 +435,54 @@ mod tests {
             |cfg| cfg.audio.min_volume_threshold = f32::INFINITY,
             "min_volume_threshold",
         );
+    }
+
+    #[test]
+    fn reads_files_written_by_earlier_versions() {
+        let base = "[device]\nip = \"127.0.0.1\"\nport = 7777\n\
+            [led]\nn_pixels = 60\nencoding_grb = false\n\
+            [audio]\nmic_rate = 48000\nfps = 60\n";
+        let old: Config = toml::from_str(&format!(
+            "{base}[dsp]\ndefault_effect = \"energy\"\n\
+             [control]\nmode = \"Effect\"\ncolor = [1, 2, 3]\nbrightness = 9\npixels = 60\n\
+             [control.effect.Breathe]\ncolor = [4, 5, 6]\n"
+        ))
+        .unwrap();
+        assert_eq!(old.dsp.default_effect, Visualization::Energy);
+        assert_eq!(old.control.effect, Effect::Breathe { color: [4, 5, 6] });
+        assert_eq!((old.control.brightness, old.control.standalone), (9, false));
+        // A missing section and the built-in defaults agree.
+        let minimal: Config = toml::from_str(base).unwrap();
+        assert_eq!(
+            minimal.audio.min_volume_threshold,
+            Config::default().audio.min_volume_threshold
+        );
+        assert_eq!(minimal.control, Control::default());
+        // Typos are reported instead of silently selecting another effect.
+        let typo =
+            toml::from_str::<Config>(&format!("{base}[dsp]\ndefault_effect = \"spectrun\"\n"));
+        assert!(typo.unwrap_err().to_string().contains("spectrun"));
+    }
+
+    #[test]
+    fn every_setting_survives_a_round_trip() {
+        let mut cfg = Config::default();
+        cfg.audio.backend = Some("pipewire".into());
+        cfg.audio.device = Some("pipewire:sink".into());
+        cfg.dsp.default_effect = Visualization::Scroll;
+        cfg.control = Control {
+            mode: Mode::Effect,
+            color: [1, 2, 3],
+            brightness: 4,
+            standalone: true,
+            effect: Effect::Cylon { color: [5, 6, 7] },
+        };
+        let text = toml::to_string_pretty(&cfg).unwrap();
+        let read: Config = toml::from_str(&text).unwrap();
+        assert_eq!(read.control, cfg.control);
+        assert_eq!(read.dsp.default_effect, cfg.dsp.default_effect);
+        assert_eq!(read.audio.device, cfg.audio.device);
+        assert_eq!(read.audio.backend, cfg.audio.backend);
     }
 
     #[test]

@@ -40,12 +40,6 @@ pub fn apply_gamma(rgb: [u8; 3]) -> [u8; 3] {
     ]
 }
 
-/// Applies gamma correction to individual color component
-#[inline]
-pub fn apply_gamma_u8(value: u8) -> u8 {
-    GAMMA_TABLE[value as usize]
-}
-
 /// Applies gamma correction to a slice of RGB pixels in place.
 ///
 /// # Arguments

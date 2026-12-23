@@ -5,7 +5,7 @@ use sonolux_shared::Effect;
 /// Effects use a 16 ms simulation step and the actual output length. Buffer
 /// capacity never participates in spatial coordinates. No allocations are made.
 pub struct EffectRunner<const N: usize, R: Rng> {
-    effect: Option<Effect>,
+    effect: Effect,
     rng: R,
     heat: [u8; N],
     hue: [u8; N],
@@ -16,7 +16,7 @@ pub struct EffectRunner<const N: usize, R: Rng> {
 impl<const N: usize, R: Rng> EffectRunner<N, R> {
     pub fn init(effect: Effect, rng: R) -> Self {
         Self {
-            effect: Some(effect),
+            effect,
             rng,
             heat: [0; N],
             hue: [0; N],
@@ -25,11 +25,23 @@ impl<const N: usize, R: Rng> EffectRunner<N, R> {
         }
     }
 
-    pub fn render(&mut self, buf: &mut [RGB8], dt_ms: u32) -> Option<usize> {
-        let effect = self.effect?;
+    /// Switch to `effect`. A color change alone keeps the animation running, so
+    /// dragging a color picker does not restart it on every step.
+    pub fn set_effect(&mut self, effect: Effect) {
+        if core::mem::discriminant(&self.effect) != core::mem::discriminant(&effect) {
+            self.heat.fill(0);
+            self.hue.fill(0);
+            self.remainder_ms = 0;
+            self.step = 0;
+        }
+        self.effect = effect;
+    }
+
+    pub fn render(&mut self, buf: &mut [RGB8], dt_ms: u32) {
+        let effect = self.effect;
         let n = buf.len().min(N);
         if n == 0 {
-            return Some(0);
+            return;
         }
         let elapsed = u64::from(self.remainder_ms) + u64::from(dt_ms);
         let steps = elapsed / 16;
@@ -106,7 +118,6 @@ impl<const N: usize, R: Rng> EffectRunner<N, R> {
                 }
             };
         }
-        Some(n)
     }
 }
 
@@ -165,6 +176,23 @@ mod tests {
             }
             assert_eq!(x, y, "{effect:?}");
         }
+    }
+    #[test]
+    fn changing_only_the_color_keeps_the_animation_phase() {
+        let red = Effect::Breathe { color: [255, 0, 0] };
+        let blue = Effect::Breathe { color: [0, 0, 255] };
+        let mut runner = EffectRunner::<4, _>::init(red, SmallRng::seed_from_u64(1));
+        let mut pixels = [RGB8::default(); 4];
+        runner.render(&mut pixels, 16 * 100);
+        let level = pixels[0].r;
+        assert!(level > 0);
+        runner.set_effect(blue);
+        runner.render(&mut pixels, 0);
+        assert_eq!(pixels[0], RGB8::new(0, 0, level));
+        runner.set_effect(Effect::Rainbow);
+        runner.set_effect(red);
+        runner.render(&mut pixels, 0);
+        assert_eq!(pixels[0], RGB8::default());
     }
     #[test]
     fn cylon_never_walks_outside_active_strip() {

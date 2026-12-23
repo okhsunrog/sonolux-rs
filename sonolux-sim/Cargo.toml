@@ -2,26 +2,20 @@
 name = "sonolux-sim"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 sonolux-shared = { workspace = true, features = ["std"] }
-sonolux-runtime = { workspace = true }
-smart-leds-trait = "0.3.2"
-
-# GUI
-eframe = "0.36.2"
-
-# Async runtime
-tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "time", "sync", "net"] }
-
-# Networking with ergot
-ergot = { git = "https://github.com/jamesmunns/ergot", branch = "main", features = ["tokio-std"] }
-
-# RNG
-rand = "0.10.2"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
-anyhow = "1.0.104"
-clap = { version = "4.6.6", features = ["derive"] }
+sonolux-runtime.workspace = true
+smart-leds-trait.workspace = true
+eframe.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+ergot = { workspace = true, features = ["tokio-std"] }
+rand.workspace = true
+tracing-subscriber.workspace = true
+anyhow.workspace = true
+clap.workspace = true
 
 [dev-dependencies]
-sonolux-host = { path = "../sonolux-host" }
+sonolux-host.workspace = true

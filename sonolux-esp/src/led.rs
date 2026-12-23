@@ -1,8 +1,9 @@
 use defmt::info;
 
-use crate::MAX_PIXELS;
+use crate::{MAX_PIXELS, storage::SharedStorage};
 
-use sonolux_runtime::LedController;
+use sonolux_runtime::{LedController, store::Slot};
+use sonolux_shared::protocol::State;
 
 #[embassy_executor::task]
 pub async fn led_task(
@@ -10,6 +11,8 @@ pub async fn led_task(
     spi2: esp_hal::peripherals::SPI2<'static>,
     mosi: esp_hal::peripherals::GPIO4<'static>,
     dma_ch0: esp_hal::peripherals::DMA_CH0<'static>,
+    storage: &'static SharedStorage,
+    watchdog: esp_hal::rtc_cntl::Rwdt,
 ) {
     // Configure SPI2 for WS2812 with DMA, only MOSI connected to LED DIN
     let spi_blocking = esp_hal::spi::master::Spi::new(
@@ -52,5 +55,10 @@ pub async fn led_task(
     info!("LED controller initialized");
 
     let mut device = sonolux_runtime::Device::new(controller);
-    crate::udp::run(stack, &mut device).await;
+    let stored = storage.lock().await.load::<Option<State>>(Slot::STATE);
+    if let Some(state) = stored.flatten() {
+        info!("Resuming the standalone effect");
+        device.restore(state);
+    }
+    crate::udp::run(stack, &mut device, storage, watchdog).await;
 }

@@ -27,31 +27,36 @@ pub async fn run(socket: UdpSocket, strip: EguiStrip) -> Result<()> {
     let sub = std::pin::pin!(sub);
     let mut h = sub.subscribe();
     let mut processor = EdgeFrameProcessor::new();
-    let mut peer = None;
     let mut buf = [0; UDP_PAYLOAD + 1];
     let start = std::time::Instant::now();
     let mut interval = tokio::time::interval(std::time::Duration::from_millis(16));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         device.tick(start.elapsed().as_millis() as u64).await?;
-        tokio::select! {
-            received=socket.recv_from(&mut buf)=> {
-                let (n,addr)=received?;
-                if n>UDP_PAYLOAD || (device.session().is_some() && peer!=Some(addr)) {continue;}
-                processor.process_frame(&buf[..n],&stack,());
-                if let Some(msg)=h.try_recv() {
-                    let status=device.receive(&msg.t,start.elapsed().as_millis() as u64).await;
-                    peer=Some(addr);
-                    if !matches!(msg.t.command,Command::Pixels(_)) {
-                        stack.topics().broadcast::<StatusTopic>(&status,None).map_err(|e|anyhow::anyhow!("status send: {e:?}"))?;
-                    }
-                }
-            },
-            frame=consumer.wait_read()=> {
-                if let Some(peer)=peer {socket.send_to(&frame,peer).await?;}
-                frame.release();
-            },
-            _=interval.tick()=>{},
+        let (n, sender) = tokio::select! {
+            received = socket.recv_from(&mut buf) => received?,
+            _ = interval.tick() => continue,
+        };
+        if n > UDP_PAYLOAD {
+            continue;
+        }
+        processor.process_frame(&buf[..n], &stack, ());
+        if let Some(msg) = h.try_recv() {
+            let now = start.elapsed().as_millis() as u64;
+            let status = device.receive(&msg.t, now).await;
+            if !matches!(msg.t.command, Command::Pixels(_)) {
+                stack
+                    .topics()
+                    .broadcast::<StatusTopic>(&status, None)
+                    .map_err(|e| anyhow::anyhow!("status send: {e:?}"))?;
+            }
+        }
+        // Answer whoever sent this datagram, before reading the next one. That is
+        // how a second controller learns that the device is busy.
+        while let Ok(frame) = consumer.read() {
+            let sent = socket.send_to(&frame, sender).await;
+            frame.release();
+            sent?;
         }
     }
 }

@@ -1,4 +1,5 @@
 //! DNS parsing and reply construction, shared with host-side regression tests.
+use crate::protocol::UDP_PORT;
 use core::net::{Ipv4Addr, Ipv6Addr};
 use edge_mdns::{
     HostAnswersMdnsHandler, MdnsError, MdnsHandler, MdnsRequest, MdnsResponse, NameSlice,
@@ -8,6 +9,9 @@ use edge_mdns::{
     },
     host::{Host, Service, ServiceAnswers},
 };
+
+/// Value of the `ver` TXT key: the protocol version as text.
+pub const TXT_VERSION: &str = "3";
 
 pub fn answer(
     hostname: &str,
@@ -33,9 +37,13 @@ pub fn answer(
         weight: 0,
         service: "_ledstrip",
         protocol: "_udp",
-        port: 7777,
+        port: UDP_PORT,
         service_subtypes: &[],
-        txt_kvs: &[("ver", "2"), ("proto", "ergot"), ("max_pixels", "480")],
+        txt_kvs: &[
+            ("ver", TXT_VERSION),
+            ("proto", "ergot"),
+            ("max_pixels", "480"),
+        ],
     };
     let answers = ServiceAnswers::new(&host, &service);
     let request = match request {
@@ -120,7 +128,7 @@ pub fn conflict(packet: &[u8], hostname: &str, ip: Ipv4Addr) -> bool {
                         "_ledstrip",
                         "_udp",
                         "local",
-                    ])) && (srv.port() != 7777
+                    ])) && (srv.port() != UDP_PORT
                         || !srv.target().name_eq(&NameSlice::new(&[hostname, "local"]))) =>
                 {
                     return true;
@@ -168,15 +176,20 @@ pub fn probe(hostname: &str, ip: Ipv4Addr, out: &mut [u8; 1536]) -> usize {
     let len_at = p;
     p += 2;
     let start = p;
-    out[p..p + 6].copy_from_slice(&[0, 0, 0, 0, 0x1e, 0x61]);
+    let [port_high, port_low] = UDP_PORT.to_be_bytes();
+    out[p..p + 6].copy_from_slice(&[0, 0, 0, 0, port_high, port_low]);
     p += 6;
     name(out, &mut p, &[hostname, "local"]);
     out[len_at..len_at + 2].copy_from_slice(&((p - start) as u16).to_be_bytes());
     p
 }
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+    #[test]
+    fn advertises_the_protocol_version() {
+        assert_eq!(TXT_VERSION, crate::protocol::VERSION.to_string());
+    }
     #[test]
     fn filters_responses_and_detects_conflicts() {
         let ip = Ipv4Addr::new(192, 0, 2, 1);

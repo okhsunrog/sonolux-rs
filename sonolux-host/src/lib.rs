@@ -4,4 +4,7 @@ pub mod dsp;
 pub mod effects;
 pub mod gui;
 pub mod scheduler;
+pub mod settings;
 pub mod transport;
+pub mod wifi_setup;
+pub mod worker;
